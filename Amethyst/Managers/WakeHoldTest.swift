@@ -1,0 +1,329 @@
+//
+//  WakeHoldTest.swift
+//  Amethyst
+//
+//  Created by Don Patterson on 11/25/26.
+//  Copyright © 2026 Ian Ynda-Hummel. All rights reserved.
+//
+
+import AppKit
+import Foundation
+
+/**
+ The wake-hold test: a file that records where windows sit when the screens go to sleep and after each hold on reflows ends, so that what the hold does for windows can be judged after the event.
+
+ It writes to `~/Library/Logs/Amethyst/wake-hold-test.log` only while the Debug tab's "All diagnostic details" is on. Windows are named by number and application, never by title.
+ */
+final class WakeHoldTest {
+    /// Where a window sits.
+    struct Place: Equatable {
+        let windowID: CGWindowID
+        let application: String
+        let screenID: String?
+        let spaceID: Int?
+        let isFloating: Bool
+    }
+
+    /// The places windows were in at a moment, to compare later places against.
+    struct Baseline {
+        let label: String
+        let date: Date
+        let places: [CGWindowID: Place]
+    }
+
+    /// How windows' places compare with a baseline.
+    struct Comparison: Equatable {
+        /// Windows on another display or Space than in the baseline, with their place then and now.
+        let moved: [(before: Place, after: Place)]
+        /// Windows in the baseline that are gone.
+        let closed: [Place]
+        /// Windows not in the baseline.
+        let added: [Place]
+
+        static func == (lhs: Comparison, rhs: Comparison) -> Bool {
+            return lhs.moved.map { $0.before } == rhs.moved.map { $0.before }
+                && lhs.moved.map { $0.after } == rhs.moved.map { $0.after }
+                && lhs.closed == rhs.closed
+                && lhs.added == rhs.added
+        }
+    }
+
+    static let shared = WakeHoldTest()
+
+    static let defaultFileURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Logs/Amethyst/wake-hold-test.log")
+
+    /// The size at which the file is set aside as `wake-hold-test.old.log` and a new one begun.
+    static let maximumFileSize: UInt64 = 2_000_000
+
+    /// How long after a wake, or after a hold ends, the places are compared again.
+    static let followUpDelay: TimeInterval = 30
+
+    /// How soon after a wake a hold is compared with the places at sleep rather than with the places when it began.
+    static let wakePeriod: TimeInterval = 60
+
+    let fileURL: URL
+    private let recording: () -> Bool
+
+    /// Whether the test is recording: by default, only while the Debug tab's "All diagnostic details" is on.
+    var isRecording: Bool {
+        return recording()
+    }
+
+    /// Whether a comparison after the latest wake is still to be made: no hold has begun since the screens woke.
+    var wantsWakeFollowUp: Bool {
+        return !heldSinceWake && sleepBaseline != nil
+    }
+
+    /// How many holds have begun, so that a comparison scheduled after one hold can tell whether another has begun since.
+    private(set) var holdCount = 0
+    private(set) var sleepBaseline: Baseline?
+    private(set) var holdBaseline: Baseline?
+    private var sleptAt: Date?
+    private var wokeAt: Date?
+    private var heldSinceWake = false
+    private var movedWhenHoldEnded: Set<CGWindowID> = []
+    private var displayNames: [String: String] = [:]
+    private let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        return formatter
+    }()
+
+    init(fileURL: URL = WakeHoldTest.defaultFileURL, isRecording: @escaping () -> Bool = { UserConfiguration.shared.logsDiagnosticDetails() }) {
+        self.fileURL = fileURL
+        self.recording = isRecording
+    }
+
+    // MARK: Events
+
+    func screensSlept(places: [Place], at now: Date = Date()) {
+        rememberDisplayNames()
+        sleptAt = now
+        sleepBaseline = Baseline(label: "at sleep", date: now, places: Self.index(places))
+        write([
+            "",
+            "\(timestamp(now)) Screens went to sleep. Displays: \(describeAttachedDisplays()). Windows:"
+        ] + places.sorted { $0.windowID < $1.windowID }.map { "    \(describe($0))" })
+    }
+
+    func screensWoke(at now: Date = Date()) {
+        rememberDisplayNames()
+        wokeAt = now
+        heldSinceWake = false
+        let asleep = sleptAt.map { " after \(describeDuration(now.timeIntervalSince($0)))" } ?? ""
+        write(["\(timestamp(now)) Screens woke\(asleep). Displays: \(describeAttachedDisplays())."])
+    }
+
+    /// Records a hold beginning. The hold is compared with the places at sleep when it begins during sleep or soon after a wake, and otherwise with the places now.
+    func holdBegan(because reason: String, waitingFor expectedScreenIDs: Set<String>, screensAreAsleep: Bool, placesNow: () -> [Place], at now: Date = Date()) {
+        heldSinceWake = true
+        holdCount += 1
+        let isNearWake = screensAreAsleep || wokeAt.map { now.timeIntervalSince($0) < Self.wakePeriod } ?? false
+        if isNearWake, let sleepBaseline {
+            holdBaseline = sleepBaseline
+        } else {
+            holdBaseline = Baseline(label: "when the hold began, after macOS may already have moved windows", date: now, places: Self.index(placesNow()))
+        }
+        write(["\(timestamp(now)) Hold began because \(reason). Waiting for \(describeDisplays(expectedScreenIDs)). Comparing with the places \(holdBaseline?.label ?? "unknown")."])
+    }
+
+    func displaysChanged(attached: Set<String>, missing: Set<String>, at now: Date = Date()) {
+        rememberDisplayNames()
+        let missingText = missing.isEmpty ? "none missing" : "missing \(describeDisplays(missing))"
+        write(["\(timestamp(now)) Displays changed during the hold: \(attached.count) attached, \(missingText)."])
+    }
+
+    func holdEnded(after duration: TimeInterval, because reason: String, heldReflows: Int, places: [Place], currentSpaces: [String: Int], at now: Date = Date()) {
+        rememberDisplayNames()
+        var lines = ["\(timestamp(now)) Hold ended after \(describeDuration(duration)) because \(reason); \(heldReflows) reflow requests were held. Displays: \(describeAttachedDisplays())."]
+        if let holdBaseline {
+            let comparison = Self.compare(holdBaseline.places, with: places)
+            movedWhenHoldEnded = Set(comparison.moved.map { $0.before.windowID })
+            lines += describe(comparison, against: holdBaseline, currentSpaces: currentSpaces)
+        }
+        write(lines)
+    }
+
+    /// Compares the places again some time after a hold ended, noting which windows macOS has since put back. Nothing is written when another hold has begun since.
+    func followUpAfterHold(number: Int, places: [Place], currentSpaces: [String: Int], at now: Date = Date()) {
+        guard number == holdCount, let holdBaseline else {
+            return
+        }
+        let comparison = Self.compare(holdBaseline.places, with: places)
+        let stillMoved = Set(comparison.moved.map { $0.before.windowID })
+        let returned = movedWhenHoldEnded.subtracting(stillMoved).sorted()
+        var lines = ["\(timestamp(now)) \(describeDuration(Self.followUpDelay)) after the hold ended:"]
+        if !returned.isEmpty {
+            lines.append("    Back where they were since the hold ended: \(returned.map { describeWindow(holdBaseline.places[$0]) }.joined(separator: ", ")).")
+        }
+        lines += describe(comparison, against: holdBaseline, currentSpaces: currentSpaces)
+        write(lines)
+        movedWhenHoldEnded = []
+    }
+
+    /// Compares the places with those at sleep some time after a wake in which no display dropped.
+    func followUpAfterWake(places: [Place], currentSpaces: [String: Int], at now: Date = Date()) {
+        guard !heldSinceWake, let sleepBaseline else {
+            return
+        }
+        let comparison = Self.compare(sleepBaseline.places, with: places)
+        write(["\(timestamp(now)) \(describeDuration(Self.followUpDelay)) after waking, with no display drop:"]
+            + describe(comparison, against: sleepBaseline, currentSpaces: currentSpaces))
+    }
+
+    // MARK: Comparing
+
+    static func index(_ places: [Place]) -> [CGWindowID: Place] {
+        return Dictionary(places.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Compares places with a baseline: windows on another display or Space, windows gone, and windows new, each in window order.
+    static func compare(_ baseline: [CGWindowID: Place], with places: [Place]) -> Comparison {
+        let now = index(places)
+        let moved = baseline.values
+            .compactMap { before -> (before: Place, after: Place)? in
+                guard let after = now[before.windowID], after.screenID != before.screenID || after.spaceID != before.spaceID else {
+                    return nil
+                }
+                return (before, after)
+            }
+            .sorted { $0.before.windowID < $1.before.windowID }
+        let closed = baseline.values.filter { now[$0.windowID] == nil }.sorted { $0.windowID < $1.windowID }
+        let added = places.filter { baseline[$0.windowID] == nil }.sorted { $0.windowID < $1.windowID }
+        return Comparison(moved: moved, closed: closed, added: added)
+    }
+
+    // MARK: Describing
+
+    func describe(_ comparison: Comparison, against baseline: Baseline, currentSpaces: [String: Int]) -> [String] {
+        var lines: [String] = []
+        if comparison.moved.isEmpty {
+            lines.append("    Every window is on the display and Space it was on \(baseline.label).")
+        } else {
+            let count = comparison.moved.count == 1 ? "1 window is not where it was" : "\(comparison.moved.count) windows are not where they were"
+            lines.append("    \(count) \(baseline.label):")
+            for (before, after) in comparison.moved {
+                lines.append("        \(describeWindow(before)): was on \(describeSpot(before)), now on \(describeSpot(after)). \(describeHome(before, currentSpaces: currentSpaces))")
+            }
+        }
+        if !comparison.closed.isEmpty {
+            lines.append("    Closed since then: \(comparison.closed.map { describeWindow($0) }.joined(separator: ", ")).")
+        }
+        if !comparison.added.isEmpty {
+            lines.append("    New since then: \(comparison.added.map { "\(describeWindow($0)) on \(describeSpot($0))" }.joined(separator: ", ")).")
+        }
+        return lines
+    }
+
+    /// Whether the window's display from before is attached and is showing the window's Space from before, which decides whether moving it back by display would put it home.
+    func describeHome(_ before: Place, currentSpaces: [String: Int]) -> String {
+        guard let screenID = before.screenID else {
+            return "It was on no display."
+        }
+        guard let showing = currentSpaces[screenID] else {
+            return "Its display is not attached."
+        }
+        guard let spaceID = before.spaceID else {
+            return "Its display is attached; its Space was unknown."
+        }
+        return showing == spaceID
+            ? "Its display is attached and showing its Space."
+            : "Its display is attached but showing Space \(showing), not its Space."
+    }
+
+    func describe(_ place: Place) -> String {
+        return "\(describeWindow(place)) on \(describeSpot(place))"
+    }
+
+    func describeWindow(_ place: Place?) -> String {
+        guard let place else {
+            return "an unknown window"
+        }
+        return "window \(place.windowID) (\(place.application)\(place.isFloating ? ", floating" : ""))"
+    }
+
+    func describeSpot(_ place: Place) -> String {
+        let display = place.screenID.map { describeDisplay($0) } ?? "no display"
+        let space = place.spaceID.map { "Space \($0)" } ?? "an unknown Space"
+        return "\(display), \(space)"
+    }
+
+    func describeDisplay(_ screenID: String) -> String {
+        let shortID = String(screenID.prefix(8))
+        guard let name = displayNames[screenID] else {
+            return "display \(shortID)"
+        }
+        return "display \(shortID) (\(name))"
+    }
+
+    func describeDisplays(_ screenIDs: Set<String>) -> String {
+        guard !screenIDs.isEmpty else {
+            return "no displays"
+        }
+        return screenIDs.sorted().map { describeDisplay($0) }.joined(separator: ", ")
+    }
+
+    private func describeAttachedDisplays() -> String {
+        return describeDisplays(Set(Self.attachedDisplayNames().keys))
+    }
+
+    func describeDuration(_ duration: TimeInterval) -> String {
+        if duration < 120 {
+            return String(format: "%.1f s", duration)
+        }
+        return String(format: "%.0f min", duration / 60)
+    }
+
+    // MARK: Displays
+
+    /// Names the attached displays by their identifiers, the same identifiers the screens use.
+    static func attachedDisplayNames() -> [String: String] {
+        var names: [String: String] = [:]
+        for screen in NSScreen.screens {
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+                  let uuid = CGDisplayCreateUUIDFromDisplayID(number.uint32Value)?.takeRetainedValue(),
+                  let identifier = CFUUIDCreateString(nil, uuid).map({ $0 as String }) else {
+                continue
+            }
+            names[identifier] = screen.localizedName
+        }
+        return names
+    }
+
+    private func rememberDisplayNames() {
+        displayNames.merge(Self.attachedDisplayNames()) { _, new in new }
+    }
+
+    // MARK: Writing
+
+    private func timestamp(_ date: Date) -> String {
+        return dateFormatter.string(from: date)
+    }
+
+    private func write(_ lines: [String]) {
+        guard isRecording else {
+            return
+        }
+
+        let url = fileURL
+        let fileManager = FileManager.default
+        do {
+            try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if let size = (try? fileManager.attributesOfItem(atPath: url.path))?[.size] as? UInt64, size > Self.maximumFileSize {
+                let old = url.deletingPathExtension().appendingPathExtension("old.log")
+                try? fileManager.removeItem(at: old)
+                try fileManager.moveItem(at: url, to: old)
+            }
+            if !fileManager.fileExists(atPath: url.path) {
+                fileManager.createFile(atPath: url.path, contents: nil)
+            }
+            let handle = try FileHandle(forWritingTo: url)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data((lines.joined(separator: "\n") + "\n").utf8))
+        } catch {
+            log.warning("Could not write the wake-hold test file: \(error)")
+        }
+    }
+}

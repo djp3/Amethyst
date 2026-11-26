@@ -281,6 +281,7 @@ final class WindowManager<Application: ApplicationType>: NSObject, Codable {
         }
         log.debug("Screens went to sleep")
         displaySettling.screensSlept(at: Date())
+        recordWakeHoldTestSleep()
         scheduleDisplaySettlingEvaluation()
     }
 
@@ -291,6 +292,7 @@ final class WindowManager<Application: ApplicationType>: NSObject, Codable {
             return
         }
         log.debug("Screens woke")
+        recordWakeHoldTestWake()
         scheduleDisplaySettlingEvaluation()
     }
 }
@@ -308,6 +310,7 @@ extension WindowManager {
             beginDisplayHold(because: "displays are missing: \(displaySettling.hold?.missingScreenIDs.sorted() ?? [])")
         } else if let hold = displaySettling.hold {
             log.debug("Displays changed while reflows are held: \(attached.count) attached, missing \(hold.missingScreenIDs.sorted())")
+            recordWakeHoldTestDisplayChange(attached: attached, missing: hold.missingScreenIDs)
         }
         scheduleDisplaySettlingEvaluation()
     }
@@ -336,6 +339,7 @@ extension WindowManager {
         displayHoldWindowScreenIDs.removeAll()
         let expected = displaySettling.hold?.expectedScreenIDs.sorted() ?? []
         log.debug("Holding reflows while displays settle, because \(reason); waiting for \(expected)")
+        recordWakeHoldTestHoldBegan(because: reason)
     }
 
     /// Counts a tracked window arriving on another display during a hold as a sign that macOS is still putting windows back.
@@ -393,6 +397,7 @@ extension WindowManager {
 
         let duration = String(format: "%.1f", settled.duration)
         log.debug("Releasing reflows after \(duration) s, because \(settled.reason); \(heldReflowCount) reflow requests were held")
+        recordWakeHoldTestHoldEnded(settled, heldReflows: heldReflowCount)
         heldReflowCount = 0
         displayHoldWindowScreenIDs.removeAll()
 
@@ -437,6 +442,93 @@ extension WindowManager {
         }
         for screenManager in screens.screenManagers {
             screenManager.hideLayoutHUD(self)
+        }
+    }
+}
+
+// MARK: Wake-hold test
+extension WindowManager {
+    /// Where every tracked window sits, for the wake-hold test.
+    private func wakeHoldTestPlaces() -> [WakeHoldTest.Place] {
+        return windows.windows.map { window in
+            WakeHoldTest.Place(
+                windowID: window.cgID(),
+                application: NSRunningApplication(processIdentifier: window.pid())?.localizedName ?? "pid \(window.pid())",
+                screenID: window.screen()?.screenID(),
+                spaceID: CGWindowsInfo<Window>.windowSpace(window),
+                isFloating: windows.isWindowFloating(window)
+            )
+        }
+    }
+
+    /// The Space each attached display is showing, for the wake-hold test.
+    private func wakeHoldTestCurrentSpaces() -> [String: Int] {
+        var spaces: [String: Int] = [:]
+        for screen in Screen.availableScreens {
+            guard let screenID = screen.screenID(), let space = CGSpacesInfo<Window>.currentSpaceForScreen(screen) else {
+                continue
+            }
+            spaces[screenID] = space.id
+        }
+        return spaces
+    }
+
+    private func recordWakeHoldTestSleep() {
+        guard WakeHoldTest.shared.isRecording else {
+            return
+        }
+        WakeHoldTest.shared.screensSlept(places: wakeHoldTestPlaces())
+    }
+
+    private func recordWakeHoldTestWake() {
+        guard WakeHoldTest.shared.isRecording else {
+            return
+        }
+        WakeHoldTest.shared.screensWoke()
+        DispatchQueue.main.asyncAfter(deadline: .now() + WakeHoldTest.followUpDelay) { [weak self] in
+            guard let self, WakeHoldTest.shared.isRecording, WakeHoldTest.shared.wantsWakeFollowUp else {
+                return
+            }
+            WakeHoldTest.shared.followUpAfterWake(places: self.wakeHoldTestPlaces(), currentSpaces: self.wakeHoldTestCurrentSpaces())
+        }
+    }
+
+    private func recordWakeHoldTestHoldBegan(because reason: String) {
+        guard WakeHoldTest.shared.isRecording, let hold = displaySettling.hold else {
+            return
+        }
+        WakeHoldTest.shared.holdBegan(
+            because: reason,
+            waitingFor: hold.expectedScreenIDs,
+            screensAreAsleep: displaySettling.screensAreAsleep,
+            placesNow: { self.wakeHoldTestPlaces() }
+        )
+    }
+
+    private func recordWakeHoldTestDisplayChange(attached: Set<String>, missing: Set<String>) {
+        guard WakeHoldTest.shared.isRecording else {
+            return
+        }
+        WakeHoldTest.shared.displaysChanged(attached: attached, missing: missing)
+    }
+
+    private func recordWakeHoldTestHoldEnded(_ settled: DisplaySettlingPolicy.Settled, heldReflows: Int) {
+        guard WakeHoldTest.shared.isRecording else {
+            return
+        }
+        WakeHoldTest.shared.holdEnded(
+            after: settled.duration,
+            because: "\(settled.reason)",
+            heldReflows: heldReflows,
+            places: wakeHoldTestPlaces(),
+            currentSpaces: wakeHoldTestCurrentSpaces()
+        )
+        let number = WakeHoldTest.shared.holdCount
+        DispatchQueue.main.asyncAfter(deadline: .now() + WakeHoldTest.followUpDelay) { [weak self] in
+            guard let self, WakeHoldTest.shared.isRecording else {
+                return
+            }
+            WakeHoldTest.shared.followUpAfterHold(number: number, places: self.wakeHoldTestPlaces(), currentSpaces: self.wakeHoldTestCurrentSpaces())
         }
     }
 }
