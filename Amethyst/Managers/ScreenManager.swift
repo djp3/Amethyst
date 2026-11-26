@@ -23,6 +23,8 @@ protocol ScreenManagerDelegate: AnyObject {
     func activeWindowSet(forScreenManager screenManager: ScreenManager<Self>, on screen: Window.Screen) -> WindowSet<Window>
     func onReflowInitiation()
     func onReflowCompletion()
+    /// Whether the screen's reflow must wait, as it does while displays settle after one drops out. The delegate counts the reflows it holds back.
+    func shouldHoldReflow(forScreenManager screenManager: ScreenManager<Self>) -> Bool
 }
 
 final class ScreenManager<Delegate: ScreenManagerDelegate>: NSObject, Codable {
@@ -207,6 +209,10 @@ final class ScreenManager<Delegate: ScreenManagerDelegate>: NSObject, Codable {
         log.debug("Screen: \(screen?.screenID() ?? "unknown") reflow")
 
         DispatchQueue.main.async {
+            if self.delegate?.shouldHoldReflow(forScreenManager: self) == true {
+                log.debug("Screen: \(self.screen?.screenID() ?? "unknown") reflow held while displays settle")
+                return
+            }
             self.minimizeWindows()
             self.reflow()
         }
@@ -452,7 +458,7 @@ final class ScreenManager<Delegate: ScreenManagerDelegate>: NSObject, Codable {
         layoutNameWindowController.close()
     }
 
-    func displayCustomHUD(title: String, description: String = "") {
+    func displayCustomHUD(title: String, description: String = "", duration: TimeInterval = 0.6) {
         guard let screen = screen else {
             return
         }
@@ -463,7 +469,7 @@ final class ScreenManager<Delegate: ScreenManagerDelegate>: NSObject, Codable {
 
         defer {
             NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(hideLayoutHUD(_:)), object: nil)
-            perform(#selector(hideLayoutHUD(_:)), with: nil, afterDelay: 0.6)
+            perform(#selector(hideLayoutHUD(_:)), with: nil, afterDelay: duration)
         }
 
         guard let layoutNameWindow = layoutNameWindowController.window as? LayoutNameWindow else {
