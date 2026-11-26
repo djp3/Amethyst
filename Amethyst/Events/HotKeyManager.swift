@@ -248,6 +248,7 @@ class HotKeyManager<Application: ApplicationType>: NSObject {
         }
 
         constructCommandWithCommandKey(CommandKey.reevaluateWindows.rawValue) {
+            windowManager.skipDisplaySettlingWait()
             windowManager.reevaluateWindows()
         }
 

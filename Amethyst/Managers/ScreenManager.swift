@@ -24,6 +24,8 @@ protocol ScreenManagerDelegate: AnyObject {
     func activeWindowSet(forScreenManager screenManager: ScreenManager<Self>, on screen: Window.Screen) -> WindowSet<Window>
     func onReflowInitiation()
     func onReflowCompletion()
+    /// Whether the screen's reflow must wait, as it does while displays settle after one drops out. The delegate counts the reflows it holds back.
+    func shouldHoldReflow(forScreenManager screenManager: ScreenManager<Self>) -> Bool
 }
 
 final class ScreenManager<Delegate: ScreenManagerDelegate>: NSObject, Codable {
@@ -211,6 +213,10 @@ final class ScreenManager<Delegate: ScreenManagerDelegate>: NSObject, Codable {
         log.debug("Screen: \(screen?.screenID() ?? "unknown") reflow")
 
         DispatchQueue.main.async {
+            if self.delegate?.shouldHoldReflow(forScreenManager: self) == true {
+                log.debug("Screen: \(self.screen?.screenID() ?? "unknown") reflow held while displays settle")
+                return
+            }
             self.minimizeWindows()
             self.reflow()
         }
