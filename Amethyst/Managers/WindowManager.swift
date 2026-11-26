@@ -81,6 +81,7 @@ final class WindowManager<Application: ApplicationType>: NSObject, Codable {
     private var earlyFocusedWindows: Set<Window.WindowID> = []
     private var eventQueue: [PendingEvent] = []
     private var pendingHandOvers: Set<Window.WindowID> = []
+    private var handOversHeldForDisplays: Set<Window.WindowID> = []
     private var heldReflows = HeldReflows()
     private var displaySettling = DisplaySettlingPolicy(attachedScreenIDs: [])
     private var displaySettlingEvaluation: DispatchWorkItem?
@@ -394,6 +395,15 @@ extension WindowManager {
         log.debug("Releasing reflows after \(duration) s, because \(settled.reason); \(heldReflowCount) reflow requests were held")
         heldReflowCount = 0
         displayHoldWindowScreenIDs.removeAll()
+
+        // Windows that moved during the hold are handed over once to the screen they now lie on.
+        let heldHandOvers = handOversHeldForDisplays
+        handOversHeldForDisplays.removeAll()
+        for windowID in heldHandOvers {
+            if let window = windows.window(withID: windowID) {
+                handOverIfMoved(window)
+            }
+        }
 
         screens.updateScreens(windowManager: self)
         hideDisplayHoldHUD()
@@ -1471,10 +1481,15 @@ extension WindowManager: WindowTransitionTarget {
     /**
      Hands a window over to the screen it now lies on when that is not the screen whose layout holds it, the way a throw does: the old screen drops it, the new screen takes it, and both reflow.
 
-     A window still in the user's hand, or one an animation is moving, is left where it is; the check runs again a quarter of a second later, and keeps doing so until the window is free.
+     A window still in the user's hand, or one an animation is moving, is left where it is; the check runs again a quarter of a second later, and keeps doing so until the window is free. While reflows are held for displays to settle, macOS is still moving windows between displays, so the check waits until the hold ends.
      */
     private func handOverIfMoved(_ window: Window) {
         guard windows.isWindowTracked(window), !windows.isWindowFloating(window) else {
+            return
+        }
+
+        guard !displaySettling.isHolding else {
+            handOversHeldForDisplays.insert(window.id())
             return
         }
 
