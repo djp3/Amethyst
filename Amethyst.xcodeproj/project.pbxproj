@@ -128,6 +128,7 @@
 		DE20261112000000000000A2 /* LaunchedApplicationLookup.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE20261112000000000000A1 /* LaunchedApplicationLookup.swift */; };
 		40CEF4301C2B8D21004C3297 /* ScreenManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40CEF42F1C2B8D21004C3297 /* ScreenManager.swift */; };
 		DE5C0A2200000000000000A2 /* ApplicationAdoption.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE5C0A2100000000000000A1 /* ApplicationAdoption.swift */; };
+		D15E77A10000000000000002 /* DisplaySettling.swift in Sources */ = {isa = PBXBuildFile; fileRef = D15E77A10000000000000001 /* DisplaySettling.swift */; };
 		40CF37C029B440A100CDB07A /* ArgumentParser in Frameworks */ = {isa = PBXBuildFile; productRef = 40CF37BF29B440A100CDB07A /* ArgumentParser */; };
 		40CF37C229B58C7400CDB07A /* WindowsInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40CF37C129B58C7400CDB07A /* WindowsInfo.swift */; };
 		40CF37C429BAC18300CDB07A /* ScreensInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40CF37C329BAC18300CDB07A /* ScreensInfo.swift */; };
@@ -144,6 +145,7 @@
 		DE5C0A6400000000000000E4 /* HeldReflowsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE5C0A6300000000000000E3 /* HeldReflowsTests.swift */; };
 		DE5C0A6600000000000000E6 /* SystemLogDestinationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE5C0A6500000000000000E5 /* SystemLogDestinationTests.swift */; };
 		DE5C0A6800000000000000E8 /* DiagnosticLoggingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE5C0A6700000000000000E7 /* DiagnosticLoggingTests.swift */; };
+		D15E77A10000000000000004 /* DisplaySettlingPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D15E77A10000000000000003 /* DisplaySettlingPolicyTests.swift */; };
 		40EFFB4A2F0226EF00EDD929 /* Silica in Frameworks */ = {isa = PBXBuildFile; productRef = 40EFFB492F0226EF00EDD929 /* Silica */; };
 		4493EAA22139D9F000AA9623 /* ThreeColumnLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4493EAA12139D9EF00AA9623 /* ThreeColumnLayout.swift */; };
 		DE5C0A022E8B1C0000A1B2C3 /* TertiarySplitPartitionLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE5C0A012E8B1C0000A1B2C3 /* TertiarySplitPartitionLayout.swift */; };
@@ -286,6 +288,7 @@
 		DE20261112000000000000A1 /* LaunchedApplicationLookup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchedApplicationLookup.swift; sourceTree = "<group>"; };
 		40CEF42F1C2B8D21004C3297 /* ScreenManager.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ScreenManager.swift; sourceTree = "<group>"; usesTabs = 0; };
 		DE5C0A2100000000000000A1 /* ApplicationAdoption.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplicationAdoption.swift; sourceTree = "<group>"; };
+		D15E77A10000000000000001 /* DisplaySettling.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplaySettling.swift; sourceTree = "<group>"; };
 		40CF37C129B58C7400CDB07A /* WindowsInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowsInfo.swift; sourceTree = "<group>"; };
 		40CF37C329BAC18300CDB07A /* ScreensInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreensInfo.swift; sourceTree = "<group>"; };
 		40CF37C529BACD1800CDB07A /* AppsInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppsInfo.swift; sourceTree = "<group>"; };
@@ -302,6 +305,7 @@
 		DE5C0A6300000000000000E3 /* HeldReflowsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeldReflowsTests.swift; sourceTree = "<group>"; };
 		DE5C0A6500000000000000E5 /* SystemLogDestinationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemLogDestinationTests.swift; sourceTree = "<group>"; };
 		DE5C0A6700000000000000E7 /* DiagnosticLoggingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticLoggingTests.swift; sourceTree = "<group>"; };
+		D15E77A10000000000000003 /* DisplaySettlingPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplaySettlingPolicyTests.swift; sourceTree = "<group>"; };
 		4493EAA12139D9EF00AA9623 /* ThreeColumnLayout.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ThreeColumnLayout.swift; sourceTree = "<group>"; };
 		DE5C0A012E8B1C0000A1B2C3 /* TertiarySplitPartitionLayout.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = TertiarySplitPartitionLayout.swift; sourceTree = "<group>"; };
 		AA4AF40C26717DA900D2AE1B /* TwoPaneLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TwoPaneLayout.swift; sourceTree = "<group>"; };
@@ -396,6 +400,7 @@
 				DE20261112000000000000A1 /* LaunchedApplicationLookup.swift */,
 				401BC8B51CE9259000F89B3F /* LayoutType.swift */,
 				409645B21CEE8D950042F459 /* LogManager.swift */,
+				D15E77A10000000000000001 /* DisplaySettling.swift */,
 				40CEF42F1C2B8D21004C3297 /* ScreenManager.swift */,
 				DE5C0A2100000000000000A1 /* ApplicationAdoption.swift */,
 				40637076224F0EFF0081299D /* Screens.swift */,
@@ -579,6 +584,7 @@
 		4085824A1EA673950075A2C3 /* Managers */ = {
 			isa = PBXGroup;
 			children = (
+				D15E77A10000000000000003 /* DisplaySettlingPolicyTests.swift */,
 				4085824B1EA673AE0075A2C3 /* HotKeyManagerTests.swift */,
 				DE5C0A2300000000000000A3 /* ApplicationAdoptionTests.swift */,
 				DE5C0A4500000000000000C5 /* LayoutDirectoriesTests.swift */,
@@ -929,6 +935,7 @@
 				DE20261112000000000000A2 /* LaunchedApplicationLookup.swift in Sources */,
 				40CEF4301C2B8D21004C3297 /* ScreenManager.swift in Sources */,
 				DE5C0A2200000000000000A2 /* ApplicationAdoption.swift in Sources */,
+				D15E77A10000000000000002 /* DisplaySettling.swift in Sources */,
 				401C35B522482EAF0019ED07 /* WindowTransitionCoordinator.swift in Sources */,
 				40CF37C629BACD1800CDB07A /* AppsInfo.swift in Sources */,
 				40A87FFD2404B1B4005EE9C6 /* DebugInfo.swift in Sources */,
@@ -1002,6 +1009,7 @@
 				DE5C0A6400000000000000E4 /* HeldReflowsTests.swift in Sources */,
 				DE5C0A6600000000000000E6 /* SystemLogDestinationTests.swift in Sources */,
 				DE5C0A6800000000000000E8 /* DiagnosticLoggingTests.swift in Sources */,
+				D15E77A10000000000000004 /* DisplaySettlingPolicyTests.swift in Sources */,
 				40D491DB23367630007E0CCB /* FrameAssignmentVerification.swift in Sources */,
 				40AB5BED23AC3CF800E29346 /* ThreeColumnLayoutTests.swift in Sources */,
 				DE5C0A042E8B1C0000A1B2C3 /* TertiarySplitPartitionLayoutTests.swift in Sources */,

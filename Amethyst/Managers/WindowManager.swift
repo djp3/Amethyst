@@ -82,6 +82,13 @@ final class WindowManager<Application: ApplicationType>: NSObject, Codable {
     private var eventQueue: [PendingEvent] = []
     private var pendingHandOvers: Set<Window.WindowID> = []
     private var heldReflows = HeldReflows()
+    private var displaySettling = DisplaySettlingPolicy(attachedScreenIDs: [])
+    private var displaySettlingEvaluation: DispatchWorkItem?
+    private var displayHoldWindowScreenIDs: [Window.WindowID: String] = [:]
+    private var heldReflowCount = 0
+    private lazy var displayReconfigurationObserver = DisplayReconfigurationObserver { [weak self] _, flags in
+        self?.displayWasReconfigured(flags: flags)
+    }
 
     private lazy var mouseStateKeeper = MouseStateKeeper(delegate: self)
     private lazy var applicationEventHandler = ApplicationEventHandler(delegate: self)
@@ -115,6 +122,10 @@ final class WindowManager<Application: ApplicationType>: NSObject, Codable {
         addWorkspaceNotificationObserver(NSWorkspace.didUnhideApplicationNotification, selector: #selector(applicationDidUnhide(_:)))
         addWorkspaceNotificationObserver(NSWorkspace.didActivateApplicationNotification, selector: #selector(workspaceApplicationDidActivate(_:)))
         addWorkspaceNotificationObserver(NSWorkspace.activeSpaceDidChangeNotification, selector: #selector(activeSpaceDidChange(_:)))
+        addWorkspaceNotificationObserver(NSWorkspace.screensDidSleepNotification, selector: #selector(screensDidSleep(_:)))
+        addWorkspaceNotificationObserver(NSWorkspace.willSleepNotification, selector: #selector(screensDidSleep(_:)))
+        addWorkspaceNotificationObserver(NSWorkspace.screensDidWakeNotification, selector: #selector(screensDidWake(_:)))
+        addWorkspaceNotificationObserver(NSWorkspace.didWakeNotification, selector: #selector(screensDidWake(_:)))
 
         NotificationCenter.default.addObserver(
             self,
@@ -124,6 +135,9 @@ final class WindowManager<Application: ApplicationType>: NSObject, Codable {
         )
 
         installApplicationMonitor()
+
+        displaySettling = DisplaySettlingPolicy(attachedScreenIDs: attachedScreenIDs())
+        displayReconfigurationObserver.start()
 
         reevaluateWindows()
         screens.updateScreens(windowManager: self)
@@ -255,7 +269,165 @@ final class WindowManager<Application: ApplicationType>: NSObject, Codable {
     }
 
     @objc func screenParametersDidChange(_ notification: Notification) {
+        noteAttachedDisplays()
         screens.updateScreens(windowManager: self)
+        showDisplayHoldHUD()
+    }
+
+    @objc func screensDidSleep(_ notification: Notification) {
+        guard !displaySettling.screensAreAsleep else {
+            return
+        }
+        log.debug("Screens went to sleep")
+        displaySettling.screensSlept(at: Date())
+        scheduleDisplaySettlingEvaluation()
+    }
+
+    @objc func screensDidWake(_ notification: Notification) {
+        let wasAsleep = displaySettling.screensAreAsleep
+        displaySettling.screensWoke(at: Date())
+        guard wasAsleep else {
+            return
+        }
+        log.debug("Screens woke")
+        scheduleDisplaySettlingEvaluation()
+    }
+}
+
+// MARK: Display settling
+extension WindowManager {
+    private func attachedScreenIDs() -> Set<String> {
+        return Set(Screen.availableScreens.compactMap { $0.screenID() })
+    }
+
+    /// Begins a hold on reflows when a display that was attached is missing, or records the change during a hold.
+    private func noteAttachedDisplays() {
+        let attached = attachedScreenIDs()
+        if displaySettling.displaysChanged(to: attached, at: Date()) {
+            beginDisplayHold(because: "displays are missing: \(displaySettling.hold?.missingScreenIDs.sorted() ?? [])")
+        } else if let hold = displaySettling.hold {
+            log.debug("Displays changed while reflows are held: \(attached.count) attached, missing \(hold.missingScreenIDs.sorted())")
+        }
+        scheduleDisplaySettlingEvaluation()
+    }
+
+    /// Takes macOS's display notices, which arrive before the screen list changes: a removal begins a hold at once, and an addition during a hold counts as a change.
+    private func displayWasReconfigured(flags: CGDisplayChangeSummaryFlags) {
+        guard !flags.contains(.beginConfigurationFlag) else {
+            return
+        }
+
+        if flags.contains(.removeFlag) || flags.contains(.disabledFlag) {
+            if displaySettling.displayRemoved(at: Date()) {
+                beginDisplayHold(because: "a display was removed")
+                showDisplayHoldHUD()
+            }
+        } else if flags.contains(.addFlag) || flags.contains(.enabledFlag) {
+            displaySettling.displayReconfigured(at: Date())
+        } else {
+            return
+        }
+        scheduleDisplaySettlingEvaluation()
+    }
+
+    private func beginDisplayHold(because reason: String) {
+        heldReflowCount = 0
+        displayHoldWindowScreenIDs.removeAll()
+        let expected = displaySettling.hold?.expectedScreenIDs.sorted() ?? []
+        log.debug("Holding reflows while displays settle, because \(reason); waiting for \(expected)")
+    }
+
+    /// Counts a tracked window arriving on another display during a hold as a sign that macOS is still putting windows back.
+    private func noteWindowMoveWhileDisplaysSettle(_ window: Window) {
+        guard displaySettling.isHolding, windows.isWindowTracked(window) else {
+            return
+        }
+
+        let screenID = window.screen()?.screenID() ?? "none"
+        let previousScreenID = displayHoldWindowScreenIDs.updateValue(screenID, forKey: window.id())
+        guard previousScreenID != screenID else {
+            return
+        }
+
+        log.debug("\(window) moved to screen \(screenID) while reflows are held")
+        displaySettling.windowMoved(at: Date())
+        scheduleDisplaySettlingEvaluation()
+    }
+
+    private func scheduleDisplaySettlingEvaluation() {
+        displaySettlingEvaluation?.cancel()
+        displaySettlingEvaluation = nil
+
+        guard let deadline = displaySettling.nextEvaluation() else {
+            return
+        }
+
+        let evaluation = DispatchWorkItem { [weak self] in
+            self?.evaluateDisplaySettling()
+        }
+        displaySettlingEvaluation = evaluation
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.05, deadline.timeIntervalSinceNow), execute: evaluation)
+    }
+
+    private func evaluateDisplaySettling() {
+        guard let settled = displaySettling.evaluate(at: Date(), attachedScreenIDs: attachedScreenIDs()) else {
+            scheduleDisplaySettlingEvaluation()
+            return
+        }
+        finishDisplayHold(settled)
+    }
+
+    /// Ends a hold on reflows at once, as re-evaluating windows does.
+    func skipDisplaySettlingWait() {
+        guard let settled = displaySettling.skip(at: Date(), attachedScreenIDs: attachedScreenIDs()) else {
+            return
+        }
+        finishDisplayHold(settled)
+    }
+
+    /// Lets reflows run again and reflows every screen once.
+    private func finishDisplayHold(_ settled: DisplaySettlingPolicy.Settled) {
+        displaySettlingEvaluation?.cancel()
+        displaySettlingEvaluation = nil
+
+        let duration = String(format: "%.1f", settled.duration)
+        log.debug("Releasing reflows after \(duration) s, because \(settled.reason); \(heldReflowCount) reflow requests were held")
+        heldReflowCount = 0
+        displayHoldWindowScreenIDs.removeAll()
+
+        screens.updateScreens(windowManager: self)
+        hideDisplayHoldHUD()
+    }
+
+    /// Shows on every screen that Amethyst is waiting for displays, while the layout HUD is enabled.
+    private func showDisplayHoldHUD() {
+        guard userConfiguration.enablesLayoutHUD(), let hold = displaySettling.hold else {
+            return
+        }
+
+        let missingCount = hold.missingScreenIDs.count
+        let description: String
+        switch missingCount {
+        case 0:
+            description = "Letting windows settle"
+        case 1:
+            description = "1 display is missing"
+        default:
+            description = "\(missingCount) displays are missing"
+        }
+
+        for screenManager in screens.screenManagers {
+            screenManager.displayCustomHUD(title: "Waiting for Displays", description: description, duration: displaySettling.timing.longestHold)
+        }
+    }
+
+    private func hideDisplayHoldHUD() {
+        guard userConfiguration.enablesLayoutHUD() else {
+            return
+        }
+        for screenManager in screens.screenManagers {
+            screenManager.hideLayoutHUD(self)
+        }
     }
 }
 
@@ -1031,6 +1203,7 @@ extension WindowManager: ApplicationObservationDelegate {
     }
 
     func application(_ application: AnyApplication<Application>, didMoveWindow window: Window) {
+        noteWindowMoveWhileDisplaysSettle(window)
         handOverIfMoved(window)
 
         guard userConfiguration.mouseSwapsWindows() else {
@@ -1440,5 +1613,13 @@ extension WindowManager: ScreenManagerDelegate {
         }
         log.debug("Reflowing screen \(screen.screenID() ?? "unknown") with \(activeWindows.count) windows: \(activeWindows)")
         return windows.windowSet(forWindows: activeWindows)
+    }
+
+    func shouldHoldReflow(forScreenManager screenManager: ScreenManager<WindowManager<Application>>) -> Bool {
+        guard displaySettling.isHolding else {
+            return false
+        }
+        heldReflowCount += 1
+        return true
     }
 }

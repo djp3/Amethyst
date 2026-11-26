@@ -26,6 +26,9 @@ private final class TestDelegate: ScreenManagerDelegate {
     func onReflowCompletion() {
         fatalError()
     }
+    func shouldHoldReflow(forScreenManager screenManager: ScreenManager<TestDelegate>) -> Bool {
+        fatalError()
+    }
 }
 
 class ScreenManagerTests: QuickSpec {
