@@ -24,7 +24,7 @@ Quit wasting pixels on your big screens! OCD for your LCD.
 > - With Restore layouts on launch turned on, a screen's reflows run one at a time again, so two requested in quick succession, such as a focus change followed by a window closing, no longer cancel each other out and leave every window where it was ([#1914](https://github.com/ianyh/Amethyst/pull/1914)).
 > - An application whose launch is reported a moment before the system lists it is looked up again over the next few seconds instead of being left untracked, so its window is tiled rather than left where the app put it ([#1915](https://github.com/ianyh/Amethyst/pull/1915)).
 > - A window dragged with the mouse and let go while the pointer is in the menu bar or past the edge of the screen swaps with the tile the window itself landed on, and a drop that lands on no other window puts the window back in its tile instead of leaving it where it was let go ([#1916](https://github.com/ianyh/Amethyst/pull/1916)).
-> - When a display drops out, as some monitors do for a moment when the Mac wakes, Amethyst waits for the displays to settle before tiling again instead of tiling while macOS is still moving windows between them (not yet proposed upstream).
+> - When a display drops out, as some monitors do for a moment when the Mac wakes, Amethyst waits for the displays to settle before tiling again instead of tiling while macOS is still moving windows between them, then moves any window macOS left on another display back to its own (not yet proposed upstream).
 >
 > 
 
