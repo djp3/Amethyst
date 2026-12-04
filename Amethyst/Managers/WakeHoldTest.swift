@@ -22,6 +22,30 @@ final class WakeHoldTest {
         let screenID: String?
         let spaceID: Int?
         let isFloating: Bool
+        /// Where the window's Space stands among its display's Spaces, counting from 1.
+        var spaceIndex: Int?
+        /// The identifier of the window's Space that does not change when macOS renumbers it, if macOS keeps it.
+        var spaceUUID: String?
+    }
+
+    /// A Space, by its number and its identifier.
+    struct SpaceEntry: Equatable {
+        let id: Int
+        let uuid: String
+    }
+
+    /// A display's Spaces in order, and the one it is showing.
+    struct DisplaySpaces: Equatable {
+        let screenID: String
+        let spaces: [SpaceEntry]
+        let showing: Int?
+    }
+
+    /// Where a Space stands on its display.
+    struct SpacePosition: Equatable {
+        /// Counting from 1.
+        let index: Int
+        let uuid: String
     }
 
     /// The places windows were in at a moment, to compare later places against.
@@ -35,6 +59,8 @@ final class WakeHoldTest {
     struct Comparison: Equatable {
         /// Windows on another display or Space than in the baseline, with their place then and now.
         let moved: [(before: Place, after: Place)]
+        /// Windows whose Space has another number but stands in the same place on the same display, which is macOS renumbering the Space rather than the window moving.
+        let renumbered: [(before: Place, after: Place)]
         /// Windows in the baseline that are gone.
         let closed: [Place]
         /// Windows not in the baseline.
@@ -43,6 +69,8 @@ final class WakeHoldTest {
         static func == (lhs: Comparison, rhs: Comparison) -> Bool {
             return lhs.moved.map { $0.before } == rhs.moved.map { $0.before }
                 && lhs.moved.map { $0.after } == rhs.moved.map { $0.after }
+                && lhs.renumbered.map { $0.before } == rhs.renumbered.map { $0.before }
+                && lhs.renumbered.map { $0.after } == rhs.renumbered.map { $0.after }
                 && lhs.closed == rhs.closed
                 && lhs.added == rhs.added
         }
@@ -77,6 +105,9 @@ final class WakeHoldTest {
 
     /// How many holds have begun, so that a comparison scheduled after one hold can tell whether another has begun since.
     private(set) var holdCount = 0
+    /// How many times the screens have woken, so that a comparison scheduled after one wake can tell whether they have slept and woken since.
+    private(set) var wakeCount = 0
+    private(set) var screensAreAsleep = false
     private(set) var sleepBaseline: Baseline?
     private(set) var holdBaseline: Baseline?
     private var sleptAt: Date?
@@ -97,19 +128,22 @@ final class WakeHoldTest {
 
     // MARK: Events
 
-    func screensSlept(places: [Place], at now: Date = Date()) {
+    func screensSlept(places: [Place], spaces: [DisplaySpaces] = [], at now: Date = Date()) {
         rememberDisplayNames()
         sleptAt = now
+        screensAreAsleep = true
         sleepBaseline = Baseline(label: "at sleep", date: now, places: Self.index(places))
         write([
             "",
             "\(timestamp(now)) Screens went to sleep. Displays: \(describeAttachedDisplays()). Windows:"
-        ] + places.sorted { $0.windowID < $1.windowID }.map { "    \(describe($0))" })
+        ] + places.sorted { $0.windowID < $1.windowID }.map { "    \(describe($0))" } + describe(spaces))
     }
 
     func screensWoke(at now: Date = Date()) {
         rememberDisplayNames()
         wokeAt = now
+        wakeCount += 1
+        screensAreAsleep = false
         heldSinceWake = false
         let asleep = sleptAt.map { " after \(describeDuration(now.timeIntervalSince($0)))" } ?? ""
         write(["\(timestamp(now)) Screens woke\(asleep). Displays: \(describeAttachedDisplays())."])
@@ -134,7 +168,7 @@ final class WakeHoldTest {
         write(["\(timestamp(now)) Displays changed during the hold: \(attached.count) attached, \(missingText)."])
     }
 
-    func holdEnded(after duration: TimeInterval, because reason: String, heldReflows: Int, places: [Place], currentSpaces: [String: Int], at now: Date = Date()) {
+    func holdEnded(after duration: TimeInterval, because reason: String, heldReflows: Int, places: [Place], currentSpaces: [String: Int], spaces: [DisplaySpaces] = [], at now: Date = Date()) {
         rememberDisplayNames()
         var lines = ["\(timestamp(now)) Hold ended after \(describeDuration(duration)) because \(reason); \(heldReflows) reflow requests were held. Displays: \(describeAttachedDisplays())."]
         if let holdBaseline {
@@ -142,12 +176,30 @@ final class WakeHoldTest {
             movedWhenHoldEnded = Set(comparison.moved.map { $0.before.windowID })
             lines += describe(comparison, against: holdBaseline, currentSpaces: currentSpaces)
         }
-        write(lines)
+        write(lines + describe(spaces))
     }
 
-    /// Compares the places again some time after a hold ended, noting which windows macOS has since put back. Nothing is written when another hold has begun since.
+    /// Records a window that was left on another display being moved back onto the display it was on before.
+    func putBack(_ place: Place, from screenID: String, to home: String, landedOn landed: String?, at now: Date = Date()) {
+        rememberDisplayNames()
+        let landing = landed.map { describeDisplay($0) } ?? "no display"
+        write(["\(timestamp(now)) Put \(describeWindow(place)) back from \(describeDisplay(screenID)) on \(describeDisplay(home)); it now lies on \(landing)."])
+    }
+
+    /// Records a window that was left on another display staying there, and why.
+    func leftStranded(_ place: Place, on screenID: String, awayFrom home: String, because reason: String, at now: Date = Date()) {
+        rememberDisplayNames()
+        write(["\(timestamp(now)) Left \(describeWindow(place)) on \(describeDisplay(screenID)), away from \(describeDisplay(home)): \(reason)."])
+    }
+
+    /// Compares the places again some time after a hold ended, noting which windows have since gone back. Nothing is written when another hold has begun since, and only a note when the screens are asleep again.
     func followUpAfterHold(number: Int, places: [Place], currentSpaces: [String: Int], at now: Date = Date()) {
         guard number == holdCount, let holdBaseline else {
+            return
+        }
+        guard !screensAreAsleep else {
+            write(["\(timestamp(now)) \(describeDuration(Self.followUpDelay)) after the hold ended, the screens were asleep again, so nothing was compared."])
+            movedWhenHoldEnded = []
             return
         }
         let comparison = Self.compare(holdBaseline.places, with: places)
@@ -162,9 +214,9 @@ final class WakeHoldTest {
         movedWhenHoldEnded = []
     }
 
-    /// Compares the places with those at sleep some time after a wake in which no display dropped.
-    func followUpAfterWake(places: [Place], currentSpaces: [String: Int], at now: Date = Date()) {
-        guard !heldSinceWake, let sleepBaseline else {
+    /// Compares the places with those at sleep some time after a wake in which no display dropped. Nothing is written when the screens have slept again since that wake.
+    func followUpAfterWake(number: Int, places: [Place], currentSpaces: [String: Int], at now: Date = Date()) {
+        guard number == wakeCount, !screensAreAsleep, !heldSinceWake, let sleepBaseline else {
             return
         }
         let comparison = Self.compare(sleepBaseline.places, with: places)
@@ -178,20 +230,40 @@ final class WakeHoldTest {
         return Dictionary(places.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
-    /// Compares places with a baseline: windows on another display or Space, windows gone, and windows new, each in window order.
+    /// Where each Space stands on its display, by Space number.
+    static func spacePositions(_ displays: [DisplaySpaces]) -> [Int: SpacePosition] {
+        var positions: [Int: SpacePosition] = [:]
+        for display in displays {
+            for (offset, space) in display.spaces.enumerated() {
+                positions[space.id] = SpacePosition(index: offset + 1, uuid: space.uuid)
+            }
+        }
+        return positions
+    }
+
+    /// Compares places with a baseline: windows on another display or Space, windows whose Space was only renumbered, windows gone, and windows new, each in window order.
     static func compare(_ baseline: [CGWindowID: Place], with places: [Place]) -> Comparison {
         let now = index(places)
-        let moved = baseline.values
-            .compactMap { before -> (before: Place, after: Place)? in
-                guard let after = now[before.windowID], after.screenID != before.screenID || after.spaceID != before.spaceID else {
-                    return nil
-                }
-                return (before, after)
+        var moved: [(before: Place, after: Place)] = []
+        var renumbered: [(before: Place, after: Place)] = []
+        for before in baseline.values {
+            guard let after = now[before.windowID], after.screenID != before.screenID || after.spaceID != before.spaceID else {
+                continue
             }
-            .sorted { $0.before.windowID < $1.before.windowID }
+            if after.screenID == before.screenID, let index = before.spaceIndex, after.spaceIndex == index {
+                renumbered.append((before, after))
+            } else {
+                moved.append((before, after))
+            }
+        }
         let closed = baseline.values.filter { now[$0.windowID] == nil }.sorted { $0.windowID < $1.windowID }
         let added = places.filter { baseline[$0.windowID] == nil }.sorted { $0.windowID < $1.windowID }
-        return Comparison(moved: moved, closed: closed, added: added)
+        return Comparison(
+            moved: moved.sorted { $0.before.windowID < $1.before.windowID },
+            renumbered: renumbered.sorted { $0.before.windowID < $1.before.windowID },
+            closed: closed,
+            added: added
+        )
     }
 
     // MARK: Describing
@@ -207,6 +279,7 @@ final class WakeHoldTest {
                 lines.append("        \(describeWindow(before)): was on \(describeSpot(before)), now on \(describeSpot(after)). \(describeHome(before, currentSpaces: currentSpaces))")
             }
         }
+        lines += describeRenumbered(comparison.renumbered)
         if !comparison.closed.isEmpty {
             lines.append("    Closed since then: \(comparison.closed.map { describeWindow($0) }.joined(separator: ", ")).")
         }
@@ -214,6 +287,50 @@ final class WakeHoldTest {
             lines.append("    New since then: \(comparison.added.map { "\(describeWindow($0)) on \(describeSpot($0))" }.joined(separator: ", ")).")
         }
         return lines
+    }
+
+    /// Groups windows whose Space was renumbered by the Space, saying whether its identifier changed too.
+    func describeRenumbered(_ renumbered: [(before: Place, after: Place)]) -> [String] {
+        var groups: [String: [(before: Place, after: Place)]] = [:]
+        var order: [String] = []
+        for pair in renumbered {
+            let key = "\(pair.before.screenID ?? "")|\(pair.before.spaceID ?? 0)|\(pair.after.spaceID ?? 0)"
+            if groups[key] == nil {
+                order.append(key)
+            }
+            groups[key, default: []].append(pair)
+        }
+        return order.compactMap { key -> String? in
+            guard let pairs = groups[key], let (before, after) = pairs.first else {
+                return nil
+            }
+            let display = before.screenID.map { describeDisplay($0) } ?? "no display"
+            let identifier: String
+            switch (before.spaceUUID, after.spaceUUID) {
+            case let (old?, new?) where old == new:
+                identifier = "its identifier \(Self.shortUUID(old)) is unchanged"
+            case let (old?, new?):
+                identifier = "its identifier changed from \(Self.shortUUID(old)) to \(Self.shortUUID(new))"
+            default:
+                identifier = "its identifier is unknown"
+            }
+            let windows = pairs.map { describeWindow($0.before) }.joined(separator: ", ")
+            return "    Space \(before.spaceID ?? 0), number \(before.spaceIndex ?? 0) on \(display), is now Space \(after.spaceID ?? 0) and \(identifier); its windows did not move: \(windows)."
+        }
+    }
+
+    /// Lists each display's Spaces in order, marking the one it is showing.
+    func describe(_ displays: [DisplaySpaces]) -> [String] {
+        return displays.sorted { $0.screenID < $1.screenID }.map { display in
+            let spaces = display.spaces.map { space in
+                "\(space.id) (\(Self.shortUUID(space.uuid))\(space.id == display.showing ? ", showing" : ""))"
+            }
+            return "    Spaces on \(describeDisplay(display.screenID)): \(spaces.joined(separator: ", "))."
+        }
+    }
+
+    static func shortUUID(_ uuid: String) -> String {
+        return uuid.isEmpty ? "none" : String(uuid.prefix(8))
     }
 
     /// Whether the window's display from before is attached and is showing the window's Space from before, which decides whether moving it back by display would put it home.

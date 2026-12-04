@@ -23,6 +23,10 @@ class WakeHoldTestTests: QuickSpec {
             return WakeHoldTest.Place(windowID: windowID, application: "Notes", screenID: screenID, spaceID: spaceID, isFloating: floating)
         }
 
+        func place(_ windowID: CGWindowID, on screenID: String, space spaceID: Int, number index: Int, uuid: String) -> WakeHoldTest.Place {
+            return WakeHoldTest.Place(windowID: windowID, application: "Notes", screenID: screenID, spaceID: spaceID, isFloating: false, spaceIndex: index, spaceUUID: uuid)
+        }
+
         var directory: URL!
         var fileURL: URL!
 
@@ -58,6 +62,41 @@ class WakeHoldTestTests: QuickSpec {
                 expect(comparison.moved.map { $0.after.screenID }).to(equal(["BUILT-IN", "WIDE"]))
                 expect(comparison.closed.map { $0.windowID }).to(equal([4]))
                 expect(comparison.added.map { $0.windowID }).to(equal([5]))
+            }
+
+            it("counts a window whose Space has a new number in the same place on the same display as renumbered, not moved") {
+                let baseline = WakeHoldTest.index([
+                    place(1, on: "WIDE", space: 1996, number: 1, uuid: "AAAA1111-OLD"),
+                    place(2, on: "WIDE", space: 1996, number: 1, uuid: "AAAA1111-OLD"),
+                    place(3, on: "WIDE", space: 405, number: 5, uuid: "CCCC3333")
+                ])
+                let comparison = WakeHoldTest.compare(baseline, with: [
+                    place(1, on: "WIDE", space: 2402, number: 1, uuid: "BBBB2222-NEW"),
+                    place(2, on: "WIDE", space: 2402, number: 1, uuid: "BBBB2222-NEW"),
+                    place(3, on: "WIDE", space: 2402, number: 1, uuid: "BBBB2222-NEW")
+                ])
+
+                expect(comparison.renumbered.map { $0.before.windowID }).to(equal([1, 2]))
+                expect(comparison.moved.map { $0.before.windowID }).to(equal([3]))
+            }
+
+            it("counts a window on another display as moved even when its Space stands at the same number there") {
+                let baseline = WakeHoldTest.index([place(1, on: "WIDE", space: 374, number: 3, uuid: "AAAA1111")])
+                let comparison = WakeHoldTest.compare(baseline, with: [place(1, on: "TALL", space: 770, number: 3, uuid: "DDDD4444")])
+
+                expect(comparison.moved.map { $0.before.windowID }).to(equal([1]))
+                expect(comparison.renumbered).to(beEmpty())
+            }
+
+            it("numbers each display's Spaces from 1") {
+                let positions = WakeHoldTest.spacePositions([
+                    WakeHoldTest.DisplaySpaces(screenID: "WIDE", spaces: [.init(id: 2626, uuid: "U1"), .init(id: 924, uuid: "U2")], showing: 924),
+                    WakeHoldTest.DisplaySpaces(screenID: "TALL", spaces: [.init(id: 770, uuid: "U3")], showing: 770)
+                ])
+
+                expect(positions[2626]).to(equal(WakeHoldTest.SpacePosition(index: 1, uuid: "U1")))
+                expect(positions[924]).to(equal(WakeHoldTest.SpacePosition(index: 2, uuid: "U2")))
+                expect(positions[770]).to(equal(WakeHoldTest.SpacePosition(index: 1, uuid: "U3")))
             }
         }
 
@@ -165,10 +204,67 @@ class WakeHoldTestTests: QuickSpec {
                 recorder.screensWoke(at: at(600))
                 expect(recorder.wantsWakeFollowUp).to(beTrue())
 
-                recorder.followUpAfterWake(places: [place(1, on: "WIDE", space: 908)], currentSpaces: ["WIDE": 908], at: at(630))
+                recorder.followUpAfterWake(number: recorder.wakeCount, places: [place(1, on: "WIDE", space: 908)], currentSpaces: ["WIDE": 908], at: at(630))
 
                 expect(contents()).to(contain("30.0 s after waking, with no display drop:"))
                 expect(contents()).to(contain("Every window is on the display and Space it was on at sleep."))
+            }
+
+            it("does not compare after a wake once the screens have slept again") {
+                let recorder = WakeHoldTest(fileURL: fileURL, isRecording: { true })
+                recorder.screensSlept(places: [place(1, on: "WIDE", space: 908)], at: at(0))
+                recorder.screensWoke(at: at(600))
+                let first = recorder.wakeCount
+                recorder.screensSlept(places: [place(1, on: "WIDE", space: 908)], at: at(610))
+                recorder.followUpAfterWake(number: first, places: [], currentSpaces: [:], at: at(630))
+                recorder.screensWoke(at: at(620))
+                recorder.followUpAfterWake(number: first, places: [], currentSpaces: [:], at: at(630))
+
+                expect(contents()).toNot(contain("after waking, with no display drop"))
+            }
+
+            it("notes that the screens were asleep instead of comparing after a hold") {
+                let recorder = WakeHoldTest(fileURL: fileURL, isRecording: { true })
+                recorder.screensSlept(places: [place(2, on: "WIDE", space: 908)], at: at(0))
+                recorder.screensWoke(at: at(600))
+                recorder.holdBegan(because: "a display was removed", waitingFor: ["WIDE"], screensAreAsleep: false, placesNow: { [] }, at: at(601))
+                recorder.holdEnded(after: 4, because: "every display returned and settled", heldReflows: 3,
+                                   places: [place(2, on: "TALL", space: 770)], currentSpaces: ["WIDE": 908], at: at(605))
+                recorder.screensSlept(places: [place(2, on: "TALL", space: 770)], at: at(610))
+
+                recorder.followUpAfterHold(number: recorder.holdCount, places: [], currentSpaces: [:], at: at(635))
+
+                expect(contents()).to(contain("30.0 s after the hold ended, the screens were asleep again, so nothing was compared."))
+                expect(contents()).toNot(contain("30.0 s after the hold ended:"))
+            }
+
+            it("lists each display's Spaces at sleep and reports a renumbered Space with its identifier") {
+                let recorder = WakeHoldTest(fileURL: fileURL, isRecording: { true })
+                recorder.screensSlept(
+                    places: [place(229, on: "WIDE", space: 1996, number: 1, uuid: "BA123E59-OLD")],
+                    spaces: [WakeHoldTest.DisplaySpaces(screenID: "WIDE", spaces: [.init(id: 1996, uuid: "BA123E59-OLD"), .init(id: 405, uuid: "D4B0D311")], showing: 405)],
+                    at: at(0)
+                )
+                recorder.screensWoke(at: at(600))
+                recorder.holdBegan(because: "displays are missing", waitingFor: ["WIDE"], screensAreAsleep: false, placesNow: { [] }, at: at(602))
+                recorder.holdEnded(after: 5, because: "every display returned and settled", heldReflows: 7,
+                                   places: [place(229, on: "WIDE", space: 2402, number: 1, uuid: "4F2A0001-NEW")], currentSpaces: ["WIDE": 405], at: at(607))
+
+                let text = contents()
+                expect(text).to(contain("    Spaces on display WIDE: 1996 (BA123E59), 405 (D4B0D311, showing)."))
+                expect(text).to(contain("Every window is on the display and Space it was on at sleep."))
+                expect(text).to(contain("Space 1996, number 1 on display WIDE, is now Space 2402 and its identifier changed from BA123E59 to 4F2A0001; its windows did not move: window 229 (Notes)."))
+            }
+        }
+
+        describe("recording put-backs") {
+            it("records a window put back and one left where it was") {
+                let recorder = WakeHoldTest(fileURL: fileURL, isRecording: { true })
+                recorder.putBack(place(85878, on: "WIDE", space: 405), from: "TALL", to: "WIDE", landedOn: "WIDE", at: at(0))
+                recorder.leftStranded(place(81101, on: "TALL", space: 770), on: "TALL", awayFrom: "WIDE", because: "its Space is not showing", at: at(1))
+
+                expect(contents()).to(contain("Put window 85878 (Notes) back from display TALL on display WIDE; it now lies on display WIDE."))
+                expect(contents()).to(contain("Left window 81101 (Notes) on display TALL, away from display WIDE: its Space is not showing."))
             }
 
             it("does not compare after a wake once a hold has begun") {

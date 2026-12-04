@@ -457,14 +457,17 @@ extension WindowManager {
             }
             guard window.isActive() else {
                 log.debug("Leaving \(window) on screen \(stray.current), away from screen \(stray.home): it is minimized or its application is hidden")
+                recordWakeHoldTestLeftStranded(window, on: stray.current, awayFrom: stray.home, because: "it is minimized or its application is hidden")
                 continue
             }
             guard window.isOnScreen() else {
                 log.debug("Leaving \(window) on screen \(stray.current), away from screen \(stray.home): its Space is not showing")
+                recordWakeHoldTestLeftStranded(window, on: stray.current, awayFrom: stray.home, because: "its Space is not showing")
                 continue
             }
             window.moveScaled(to: home)
             log.debug("Put \(window) back from screen \(stray.current) on screen \(stray.home)")
+            recordWakeHoldTestPutBack(window, from: stray.current, to: stray.home)
             moved.append(window)
         }
         return moved
@@ -505,15 +508,39 @@ extension WindowManager {
 // MARK: Wake-hold test
 extension WindowManager {
     /// Where every tracked window sits, for the wake-hold test.
-    private func wakeHoldTestPlaces() -> [WakeHoldTest.Place] {
-        return windows.windows.map { window in
-            WakeHoldTest.Place(
-                windowID: window.cgID(),
-                application: NSRunningApplication(processIdentifier: window.pid())?.localizedName ?? "pid \(window.pid())",
-                screenID: window.screen()?.screenID(),
-                spaceID: CGWindowsInfo<Window>.windowSpace(window),
-                isFloating: windows.isWindowFloating(window)
-            )
+    private func wakeHoldTestPlaces(spaces: [WakeHoldTest.DisplaySpaces]? = nil) -> [WakeHoldTest.Place] {
+        let positions = WakeHoldTest.spacePositions(spaces ?? wakeHoldTestSpaces())
+        return windows.windows.map { wakeHoldTestPlace(for: $0, positions: positions) }
+    }
+
+    private func wakeHoldTestPlace(for window: Window, positions: [Int: WakeHoldTest.SpacePosition] = [:]) -> WakeHoldTest.Place {
+        let spaceID = CGWindowsInfo<Window>.windowSpace(window)
+        let position = spaceID.flatMap { positions[$0] }
+        return WakeHoldTest.Place(
+            windowID: window.cgID(),
+            application: NSRunningApplication(processIdentifier: window.pid())?.localizedName ?? "pid \(window.pid())",
+            screenID: window.screen()?.screenID(),
+            spaceID: spaceID,
+            isFloating: windows.isWindowFloating(window),
+            spaceIndex: position?.index,
+            spaceUUID: position?.uuid
+        )
+    }
+
+    /// Each display's Spaces in order, with the one it is showing, for the wake-hold test.
+    private func wakeHoldTestSpaces() -> [WakeHoldTest.DisplaySpaces] {
+        guard let descriptions = Screen.screenDescriptions() else {
+            return []
+        }
+        return descriptions.compactMap { description in
+            guard let screenID = description["Display Identifier"].string else {
+                return nil
+            }
+            let spaces = (CGSpacesInfo<Window>.allSpaces(fromScreenDescription: description) ?? []).map {
+                WakeHoldTest.SpaceEntry(id: $0.id, uuid: $0.uuid)
+            }
+            let showing = CGSpacesInfo<Window>.space(fromScreenDescription: description).id
+            return WakeHoldTest.DisplaySpaces(screenID: screenID, spaces: spaces, showing: showing)
         }
     }
 
@@ -533,7 +560,8 @@ extension WindowManager {
         guard WakeHoldTest.shared.isRecording else {
             return
         }
-        WakeHoldTest.shared.screensSlept(places: wakeHoldTestPlaces())
+        let spaces = wakeHoldTestSpaces()
+        WakeHoldTest.shared.screensSlept(places: wakeHoldTestPlaces(spaces: spaces), spaces: spaces)
     }
 
     private func recordWakeHoldTestWake() {
@@ -541,11 +569,12 @@ extension WindowManager {
             return
         }
         WakeHoldTest.shared.screensWoke()
+        let number = WakeHoldTest.shared.wakeCount
         DispatchQueue.main.asyncAfter(deadline: .now() + WakeHoldTest.followUpDelay) { [weak self] in
             guard let self, WakeHoldTest.shared.isRecording, WakeHoldTest.shared.wantsWakeFollowUp else {
                 return
             }
-            WakeHoldTest.shared.followUpAfterWake(places: self.wakeHoldTestPlaces(), currentSpaces: self.wakeHoldTestCurrentSpaces())
+            WakeHoldTest.shared.followUpAfterWake(number: number, places: self.wakeHoldTestPlaces(), currentSpaces: self.wakeHoldTestCurrentSpaces())
         }
     }
 
@@ -572,12 +601,14 @@ extension WindowManager {
         guard WakeHoldTest.shared.isRecording else {
             return
         }
+        let spaces = wakeHoldTestSpaces()
         WakeHoldTest.shared.holdEnded(
             after: settled.duration,
             because: "\(settled.reason)",
             heldReflows: heldReflows,
-            places: wakeHoldTestPlaces(),
-            currentSpaces: wakeHoldTestCurrentSpaces()
+            places: wakeHoldTestPlaces(spaces: spaces),
+            currentSpaces: wakeHoldTestCurrentSpaces(),
+            spaces: spaces
         )
         let number = WakeHoldTest.shared.holdCount
         DispatchQueue.main.asyncAfter(deadline: .now() + WakeHoldTest.followUpDelay) { [weak self] in
@@ -586,6 +617,20 @@ extension WindowManager {
             }
             WakeHoldTest.shared.followUpAfterHold(number: number, places: self.wakeHoldTestPlaces(), currentSpaces: self.wakeHoldTestCurrentSpaces())
         }
+    }
+
+    private func recordWakeHoldTestPutBack(_ window: Window, from screenID: String, to home: String) {
+        guard WakeHoldTest.shared.isRecording else {
+            return
+        }
+        WakeHoldTest.shared.putBack(wakeHoldTestPlace(for: window), from: screenID, to: home, landedOn: window.screen()?.screenID())
+    }
+
+    private func recordWakeHoldTestLeftStranded(_ window: Window, on screenID: String, awayFrom home: String, because reason: String) {
+        guard WakeHoldTest.shared.isRecording else {
+            return
+        }
+        WakeHoldTest.shared.leftStranded(wakeHoldTestPlace(for: window), on: screenID, awayFrom: home, because: reason)
     }
 }
 
