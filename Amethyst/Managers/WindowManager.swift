@@ -86,6 +86,7 @@ final class WindowManager<Application: ApplicationType>: NSObject, Codable {
     private var displaySettling = DisplaySettlingPolicy(attachedScreenIDs: [])
     private var displaySettlingEvaluation: DispatchWorkItem?
     private var displayHoldWindowScreenIDs: [Window.WindowID: String] = [:]
+    private var displayHomes = DisplayHomes<Window.WindowID>()
     private var heldReflowCount = 0
     private lazy var displayReconfigurationObserver = DisplayReconfigurationObserver { [weak self] _, flags in
         self?.displayWasReconfigured(flags: flags)
@@ -280,6 +281,9 @@ final class WindowManager<Application: ApplicationType>: NSObject, Codable {
             return
         }
         log.debug("Screens went to sleep")
+        if !displaySettling.isHolding {
+            rememberDisplayHomes()
+        }
         displaySettling.screensSlept(at: Date())
         recordWakeHoldTestSleep()
         scheduleDisplaySettlingEvaluation()
@@ -337,6 +341,10 @@ extension WindowManager {
     private func beginDisplayHold(because reason: String) {
         heldReflowCount = 0
         displayHoldWindowScreenIDs.removeAll()
+        // A hold that begins during sleep or soon after waking keeps the homes taken at sleep, from before macOS moved anything.
+        if displaySettling.hold?.isNearWake != true || displayHomes.taken == nil {
+            rememberDisplayHomes()
+        }
         let expected = displaySettling.hold?.expectedScreenIDs.sorted() ?? []
         log.debug("Holding reflows while displays settle, because \(reason); waiting for \(expected)")
         recordWakeHoldTestHoldBegan(because: reason)
@@ -390,7 +398,7 @@ extension WindowManager {
         finishDisplayHold(settled)
     }
 
-    /// Lets reflows run again and reflows every screen once.
+    /// Puts back the windows macOS left on another display, lets reflows run again and reflows every screen once.
     private func finishDisplayHold(_ settled: DisplaySettlingPolicy.Settled) {
         displaySettlingEvaluation?.cancel()
         displaySettlingEvaluation = nil
@@ -401,8 +409,10 @@ extension WindowManager {
         heldReflowCount = 0
         displayHoldWindowScreenIDs.removeAll()
 
-        // Windows that moved during the hold are handed over once to the screen they now lie on.
-        let heldHandOvers = handOversHeldForDisplays
+        let putBack = putStrandedWindowsBack()
+
+        // Windows that moved during the hold, and windows just put back, are handed over once to the screen they now lie on.
+        let heldHandOvers = handOversHeldForDisplays.union(putBack.map { $0.id() })
         handOversHeldForDisplays.removeAll()
         for windowID in heldHandOvers {
             if let window = windows.window(withID: windowID) {
@@ -412,6 +422,52 @@ extension WindowManager {
 
         screens.updateScreens(windowManager: self)
         hideDisplayHoldHUD()
+    }
+
+    /// Takes the display each tracked window is on now as its home.
+    private func rememberDisplayHomes() {
+        var homes: [Window.WindowID: String] = [:]
+        for window in windows.windows {
+            if let screenID = window.screen()?.screenID() {
+                homes[window.id()] = screenID
+            }
+        }
+        displayHomes.remember(homes, attached: attachedScreenIDs(), at: Date())
+    }
+
+    /**
+     Moves each window that macOS left on another display back onto its home display, now that the home display is attached again.
+
+     A window is moved only while it is showing: one that is minimized, whose application is hidden, or that is on a Space no display is showing stays where it is. A moved window lands on the Space its home display is showing, which need not be the Space it came from.
+
+     - Returns: The windows moved.
+     */
+    private func putStrandedWindowsBack() -> [Window] {
+        var currentScreenIDs: [Window.WindowID: String] = [:]
+        for window in windows.windows {
+            if let screenID = window.screen()?.screenID() {
+                currentScreenIDs[window.id()] = screenID
+            }
+        }
+
+        var moved: [Window] = []
+        for stray in displayHomes.strays(currentScreenIDs: currentScreenIDs, attached: attachedScreenIDs()) {
+            guard let window = windows.window(withID: stray.windowID), let home = screen(withID: stray.home) else {
+                continue
+            }
+            guard window.isActive() else {
+                log.debug("Leaving \(window) on screen \(stray.current), away from screen \(stray.home): it is minimized or its application is hidden")
+                continue
+            }
+            guard window.isOnScreen() else {
+                log.debug("Leaving \(window) on screen \(stray.current), away from screen \(stray.home): its Space is not showing")
+                continue
+            }
+            window.moveScaled(to: home)
+            log.debug("Put \(window) back from screen \(stray.current) on screen \(stray.home)")
+            moved.append(window)
+        }
+        return moved
     }
 
     /// Shows on every screen that Amethyst is waiting for displays, while the layout HUD is enabled.

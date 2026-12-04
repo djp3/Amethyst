@@ -1,0 +1,83 @@
+//
+//  DisplayHomesTests.swift
+//  AmethystTests
+//
+//  Created by Don Patterson on 12/4/26.
+//  Copyright © 2026 Ian Ynda-Hummel. All rights reserved.
+//
+
+@testable import Amethyst
+import Foundation
+import Nimble
+import Quick
+
+class DisplayHomesTests: QuickSpec {
+    override func spec() {
+        let builtIn = "BUILT-IN"
+        let wide = "WIDE"
+        let tall = "TALL"
+        let start = Date(timeIntervalSinceReferenceDate: 800_000_000)
+
+        func strays(_ homes: DisplayHomes<Int>, now: [Int: String], attached: Set<String>) -> [DisplayHomes<Int>.Stray] {
+            return homes.strays(currentScreenIDs: now, attached: attached).sorted { $0.windowID < $1.windowID }
+        }
+
+        describe("finding windows to put back") {
+            it("finds nothing before the homes are taken") {
+                let homes = DisplayHomes<Int>()
+                expect(homes.taken).to(beNil())
+                expect(strays(homes, now: [1: tall], attached: [builtIn, wide, tall])).to(beEmpty())
+            }
+
+            it("finds windows macOS left on another display that was attached before") {
+                var homes = DisplayHomes<Int>()
+                homes.remember([1: wide, 2: wide, 3: tall, 4: builtIn], attached: [builtIn, wide, tall], at: start)
+
+                let found = strays(homes, now: [1: tall, 2: wide, 3: tall, 4: builtIn], attached: [builtIn, wide, tall])
+
+                expect(found).to(equal([DisplayHomes<Int>.Stray(windowID: 1, home: wide, current: tall)]))
+            }
+
+            it("finds every stranded window, whichever display it landed on") {
+                var homes = DisplayHomes<Int>()
+                homes.remember([1: wide, 2: wide, 3: wide], attached: [builtIn, wide, tall], at: start)
+
+                let found = strays(homes, now: [1: tall, 2: builtIn, 3: wide], attached: [builtIn, wide, tall])
+
+                expect(found.map { $0.windowID }).to(equal([1, 2]))
+                expect(found.map { $0.current }).to(equal([tall, builtIn]))
+            }
+
+            it("leaves a window whose display is still missing") {
+                var homes = DisplayHomes<Int>()
+                homes.remember([1: wide], attached: [builtIn, wide], at: start)
+
+                expect(strays(homes, now: [1: builtIn], attached: [builtIn])).to(beEmpty())
+            }
+
+            it("leaves a window macOS moved onto a display that was not attached when the homes were taken") {
+                var homes = DisplayHomes<Int>()
+                homes.remember([1: builtIn, 2: builtIn], attached: [builtIn], at: start)
+
+                expect(strays(homes, now: [1: wide, 2: builtIn], attached: [builtIn, wide, tall])).to(beEmpty())
+            }
+
+            it("leaves windows that are on no display or that it has no home for") {
+                var homes = DisplayHomes<Int>()
+                homes.remember([1: wide], attached: [builtIn, wide], at: start)
+
+                expect(strays(homes, now: [2: builtIn], attached: [builtIn, wide])).to(beEmpty())
+            }
+
+            it("forgets the earlier homes when it takes new ones") {
+                var homes = DisplayHomes<Int>()
+                homes.remember([1: wide], attached: [builtIn, wide], at: start)
+                homes.remember([1: builtIn], attached: [builtIn, wide], at: start.addingTimeInterval(60))
+
+                expect(homes.taken).to(equal(start.addingTimeInterval(60)))
+                expect(strays(homes, now: [1: builtIn], attached: [builtIn, wide])).to(beEmpty())
+                expect(strays(homes, now: [1: wide], attached: [builtIn, wide]).map { $0.windowID }).to(equal([1]))
+            }
+        }
+    }
+}
