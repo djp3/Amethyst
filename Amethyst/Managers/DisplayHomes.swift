@@ -1,0 +1,56 @@
+//
+//  DisplayHomes.swift
+//  Amethyst
+//
+//  Created by Don Patterson on 12/4/26.
+//  Copyright © 2026 Ian Ynda-Hummel. All rights reserved.
+//
+
+import Foundation
+
+/**
+ Remembers which display each window was on before a display dropped out, so that a window macOS leaves on another display can be put back once the displays settle.
+
+ While a display is missing, macOS moves its windows onto the displays that remain, and when the display returns it does not always move every one of them back. A window counts as stranded when its display is attached again and the window lies on another display that was also attached when the homes were taken. A window now on a display that was not attached then is left alone, because macOS moves windows onto a newly connected display on purpose, as when a laptop that slept on its own wakes at a desk.
+ */
+struct DisplayHomes<WindowID: Hashable> {
+    /// A window on another display than the one it was on when the homes were taken.
+    struct Stray: Equatable {
+        let windowID: WindowID
+        /// The display the window was on.
+        let home: String
+        /// The display the window is on now.
+        let current: String
+    }
+
+    /// The display each window was on when the homes were taken.
+    private(set) var homes: [WindowID: String] = [:]
+    /// The displays attached when the homes were taken.
+    private(set) var screenIDs: Set<String> = []
+    /// When the homes were taken, or nil before they first are.
+    private(set) var taken: Date?
+
+    /// Takes each window's display as its home, along with the displays attached now.
+    mutating func remember(_ homes: [WindowID: String], attached screenIDs: Set<String>, at now: Date) {
+        self.homes = homes
+        self.screenIDs = screenIDs
+        taken = now
+    }
+
+    /**
+     Finds the windows to put back.
+
+     - Parameters:
+        - currentScreenIDs: The display each window is on now.
+        - attached: The displays attached now.
+     - Returns: Each window whose home is attached and which lies on another display that was attached when the homes were taken.
+     */
+    func strays(currentScreenIDs: [WindowID: String], attached: Set<String>) -> [Stray] {
+        return homes.compactMap { windowID, home in
+            guard let current = currentScreenIDs[windowID], current != home, attached.contains(home), screenIDs.contains(current) else {
+                return nil
+            }
+            return Stray(windowID: windowID, home: home, current: current)
+        }
+    }
+}
