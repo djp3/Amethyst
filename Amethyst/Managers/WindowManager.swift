@@ -451,8 +451,16 @@ extension WindowManager {
         }
 
         var moved: [Window] = []
-        for stray in displayHomes.strays(currentScreenIDs: currentScreenIDs, attached: attachedScreenIDs()) {
-            guard let window = windows.window(withID: stray.windowID), let home = screen(withID: stray.home) else {
+        let attached = attachedScreenIDs()
+        let strays = displayHomes.strays(currentScreenIDs: currentScreenIDs, attached: attached)
+        recordWakeHoldTestHomes(currentScreenIDs: currentScreenIDs, attached: attached, strays: strays)
+        for stray in strays {
+            guard let window = windows.window(withID: stray.windowID) else {
+                continue
+            }
+            guard let home = screen(withID: stray.home) else {
+                log.debug("Leaving \(window) on screen \(stray.current), away from screen \(stray.home): no screen has that display's identifier")
+                recordWakeHoldTestLeftStranded(window, on: stray.current, awayFrom: stray.home, because: "no screen has that display's identifier")
                 continue
             }
             guard window.isActive() else {
@@ -465,9 +473,10 @@ extension WindowManager {
                 recordWakeHoldTestLeftStranded(window, on: stray.current, awayFrom: stray.home, because: "its Space is not showing")
                 continue
             }
+            let frameBefore = window.frame()
             window.moveScaled(to: home)
-            log.debug("Put \(window) back from screen \(stray.current) on screen \(stray.home)")
-            recordWakeHoldTestPutBack(window, from: stray.current, to: stray.home)
+            log.debug("Put \(window) back from screen \(stray.current) on screen \(stray.home); it was at \(frameLogDescription(frameBefore))")
+            recordWakeHoldTestPutBack(window, from: stray.current, to: home, frameBefore: frameBefore)
             moved.append(window)
         }
         return moved
@@ -586,7 +595,8 @@ extension WindowManager {
             because: reason,
             waitingFor: hold.expectedScreenIDs,
             screensAreAsleep: displaySettling.screensAreAsleep,
-            placesNow: { self.wakeHoldTestPlaces() }
+            placesNow: { self.wakeHoldTestPlaces() },
+            displayFrames: wakeHoldTestDisplayFrames()
         )
     }
 
@@ -608,7 +618,8 @@ extension WindowManager {
             heldReflows: heldReflows,
             places: wakeHoldTestPlaces(spaces: spaces),
             currentSpaces: wakeHoldTestCurrentSpaces(),
-            spaces: spaces
+            spaces: spaces,
+            displayFrames: wakeHoldTestDisplayFrames()
         )
         let number = WakeHoldTest.shared.holdCount
         DispatchQueue.main.asyncAfter(deadline: .now() + WakeHoldTest.followUpDelay) { [weak self] in
@@ -619,11 +630,67 @@ extension WindowManager {
         }
     }
 
-    private func recordWakeHoldTestPutBack(_ window: Window, from screenID: String, to home: String) {
-        guard WakeHoldTest.shared.isRecording else {
+    /// Each display's frame, by the identifier Amethyst finds for it, for the wake-hold test.
+    private func wakeHoldTestDisplayFrames() -> [String: CGRect] {
+        var frames: [String: CGRect] = [:]
+        for screen in Screen.availableScreens {
+            if let screenID = screen.screenID() {
+                frames[screenID] = screen.frameIncludingDockAndMenu()
+            }
+        }
+        return frames
+    }
+
+    /// Records the homes the put-back compares windows with and every window not on its home display.
+    private func recordWakeHoldTestHomes(currentScreenIDs: [Window.WindowID: String], attached: Set<String>, strays: [DisplayHomes<Window.WindowID>.Stray]) {
+        guard WakeHoldTest.shared.isRecording, let taken = displayHomes.taken else {
             return
         }
-        WakeHoldTest.shared.putBack(wakeHoldTestPlace(for: window), from: screenID, to: home, landedOn: window.screen()?.screenID())
+        let strayIDs = Set(strays.map { $0.windowID })
+        var away: [WakeHoldTest.AwayFromHome] = []
+        for (windowID, home) in displayHomes.homes {
+            let current = currentScreenIDs[windowID]
+            guard current != home, let window = windows.window(withID: windowID) else {
+                continue
+            }
+            let reason: String?
+            if strayIDs.contains(windowID) {
+                reason = nil
+            } else if let current {
+                reason = attached.contains(home)
+                    ? "\(WakeHoldTest.shared.describeDisplay(current)) was not attached when the homes were taken"
+                    : "its home display is not attached"
+            } else {
+                reason = "it lies on no display"
+            }
+            away.append(WakeHoldTest.AwayFromHome(place: wakeHoldTestPlace(for: window), home: home, reasonLeft: reason))
+        }
+        WakeHoldTest.shared.homesCompared(taken: taken, attachedThen: displayHomes.screenIDs, away: away)
+    }
+
+    private func recordWakeHoldTestPutBack(_ window: Window, from screenID: String, to home: Screen, frameBefore: CGRect) {
+        guard WakeHoldTest.shared.isRecording, let homeID = home.screenID() else {
+            return
+        }
+        let homeFrame = home.frameWithoutDockOrMenu()
+        let aimed = CGRect(
+            origin: homeFrame.origin,
+            size: CGSize(width: min(frameBefore.width, homeFrame.width), height: min(frameBefore.height, homeFrame.height))
+        )
+        let frames = WakeHoldTest.PutBackFrames(
+            before: frameBefore,
+            aimed: aimed,
+            after: window.frame(),
+            homeFrame: homeFrame,
+            currentHomeFrame: Screen.availableScreens.first { $0.screenID() == homeID }?.frameWithoutDockOrMenu()
+        )
+        WakeHoldTest.shared.putBack(wakeHoldTestPlace(for: window), from: screenID, to: homeID, landedOn: window.screen()?.screenID(), frames: frames)
+        DispatchQueue.main.asyncAfter(deadline: .now() + WakeHoldTest.putBackCheckDelay) { [weak self] in
+            guard let self, WakeHoldTest.shared.isRecording else {
+                return
+            }
+            WakeHoldTest.shared.checkedPutBack(self.wakeHoldTestPlace(for: window), frame: window.frame(), after: WakeHoldTest.putBackCheckDelay)
+        }
     }
 
     private func recordWakeHoldTestLeftStranded(_ window: Window, on screenID: String, awayFrom home: String, because reason: String) {

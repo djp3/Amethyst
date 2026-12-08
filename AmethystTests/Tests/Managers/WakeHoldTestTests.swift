@@ -267,6 +267,96 @@ class WakeHoldTestTests: QuickSpec {
                 expect(contents()).to(contain("Left window 81101 (Notes) on display TALL, away from display WIDE: its Space is not showing."))
             }
 
+            it("records a put-back's frames and whether macOS reports the home display where Amethyst's screen has it") {
+                let recorder = WakeHoldTest(fileURL: fileURL, isRecording: { true })
+                let home = CGRect(x: -962, y: -1570, width: 3840, height: 1570)
+                recorder.putBack(
+                    place(79116, on: "TALL", space: 913),
+                    from: "TALL",
+                    to: "WIDE",
+                    landedOn: "TALL",
+                    frames: WakeHoldTest.PutBackFrames(
+                        before: CGRect(x: -2040, y: -1583, width: 1080, height: 837),
+                        aimed: CGRect(x: -962, y: -1570, width: 1080, height: 837),
+                        after: CGRect(x: -2040, y: -1583, width: 1080, height: 837),
+                        homeFrame: home,
+                        currentHomeFrame: home
+                    ),
+                    at: at(0)
+                )
+                recorder.putBack(
+                    place(81101, on: "WIDE", space: 998),
+                    from: "WIDE",
+                    to: "TALL",
+                    landedOn: "WIDE",
+                    frames: WakeHoldTest.PutBackFrames(
+                        before: CGRect(x: -960, y: -1568, width: 3836, height: 1566),
+                        aimed: CGRect(x: -2042, y: -2428, width: 1080, height: 1566),
+                        after: CGRect(x: -960, y: -1568, width: 1080, height: 1566),
+                        homeFrame: CGRect(x: -2042, y: -2428, width: 1080, height: 2530),
+                        currentHomeFrame: nil
+                    ),
+                    at: at(1)
+                )
+
+                expect(contents()).to(contain("    Frame before -2040,-1583 1080x837, aimed at -962,-1570 1080x837, right after -2040,-1583 1080x837."))
+                expect(contents()).to(contain("    display WIDE without Dock or menu bar: -962,-1570 3840x1570 as Amethyst's screen has it, the same as macOS reports it now."))
+                expect(contents()).to(contain("    display TALL without Dock or menu bar: -2042,-2428 1080x2530 as Amethyst's screen has it, and macOS reports no display with that identifier now."))
+            }
+
+            it("records where a window lies a moment after it was put back") {
+                let recorder = WakeHoldTest(fileURL: fileURL, isRecording: { true })
+                recorder.checkedPutBack(place(79116, on: "WIDE", space: 998), frame: CGRect(x: -962, y: -1570, width: 1080, height: 837), after: 1, at: at(1))
+
+                expect(contents()).to(contain("1.0 s after the put-back, window 79116 (Notes) is on display WIDE, Space 998, frame -962,-1570 1080x837."))
+            }
+
+            it("records the homes and each window away from its home, saying which are to be put back") {
+                let recorder = WakeHoldTest(fileURL: fileURL, isRecording: { true })
+                recorder.homesCompared(
+                    taken: at(0),
+                    attachedThen: ["BUILT-IN", "TALL", "WIDE"],
+                    away: [
+                        WakeHoldTest.AwayFromHome(place: place(81101, on: "TALL", space: 913), home: "WIDE", reasonLeft: "display TALL was not attached when the homes were taken"),
+                        WakeHoldTest.AwayFromHome(place: place(79116, on: "TALL", space: 913), home: "WIDE", reasonLeft: nil)
+                    ],
+                    at: at(600)
+                )
+                recorder.homesCompared(taken: at(700), attachedThen: ["BUILT-IN"], away: [], at: at(800))
+
+                let lines = contents().components(separatedBy: "\n")
+                guard let first = lines.firstIndex(where: { $0.contains("Put-back: the homes were taken at") }) else {
+                    fail("no homes line")
+                    return
+                }
+                expect(lines[first]).to(endWith("with display BUILT-IN, display TALL, display WIDE attached."))
+                expect(lines[first + 1]).to(equal("    To put back: window 79116 (Notes), now on display TALL, Space 913; home display WIDE."))
+                expect(lines[first + 2]).to(equal(
+                    "    Not to put back: window 81101 (Notes), now on display TALL, Space 913; home display WIDE: display TALL was not attached when the homes were taken."
+                ))
+                expect(lines[first + 3]).to(contain("with display BUILT-IN attached."))
+                expect(lines[first + 4]).to(equal("    Every window is on its home display."))
+            }
+
+            it("lists each display's frame when a hold begins and ends") {
+                let recorder = WakeHoldTest(fileURL: fileURL, isRecording: { true })
+                let frames = [
+                    "WIDE": CGRect(x: -962, y: -1600, width: 3840, height: 1600),
+                    "BUILT-IN": CGRect(x: 0, y: 0, width: 1728, height: 1117)
+                ]
+                recorder.holdBegan(because: "displays are missing", waitingFor: ["WIDE"], screensAreAsleep: false, placesNow: { [] }, displayFrames: frames, at: at(0))
+                recorder.holdEnded(after: 6, because: "every display returned and settled", heldReflows: 7, places: [], currentSpaces: [:], displayFrames: frames, at: at(6))
+
+                let line = "    Display frames: display BUILT-IN 0,0 1728x1117, display WIDE -962,-1600 3840x1600."
+                expect(contents().components(separatedBy: "\n").filter { $0 == line }.count).to(equal(2))
+            }
+
+            it("describes an unknown frame") {
+                expect(WakeHoldTest.describeFrame(nil)).to(equal("unknown"))
+                expect(WakeHoldTest.describeFrame(.null)).to(equal("unknown"))
+                expect(WakeHoldTest.describeFrame(CGRect(x: 0.4, y: -0.6, width: 10.5, height: 3))).to(equal("0,-1 11x3"))
+            }
+
             it("does not compare after a wake once a hold has begun") {
                 let recorder = WakeHoldTest(fileURL: fileURL, isRecording: { true })
                 recorder.screensSlept(places: [place(1, on: "WIDE", space: 908)], at: at(0))
