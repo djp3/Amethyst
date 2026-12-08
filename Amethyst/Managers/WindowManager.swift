@@ -1494,9 +1494,9 @@ extension WindowManager: ApplicationObservationDelegate {
         case .alreadyTracked, .awaitingTabDetection:
             return
         case .notOnScreen:
-            log.debug("Not adding a created window that is not on screen: \(window)")
+            log.debug("Not adding a created window that is not on screen: \(window)", context: PrivateWindowTitle(of: window))
         case .add:
-            log.debug("Adding a window created without coming to the front: \(window)")
+            log.debug("Adding a window created without coming to the front: \(window)", context: PrivateWindowTitle(of: window))
             earlyFocusedWindows.remove(window.id())
             add(window: window)
         }
