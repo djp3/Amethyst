@@ -452,7 +452,11 @@ extension WindowManager {
 
         var moved: [Window] = []
         for stray in displayHomes.strays(currentScreenIDs: currentScreenIDs, attached: attachedScreenIDs()) {
-            guard let window = windows.window(withID: stray.windowID), let home = screen(withID: stray.home) else {
+            guard let window = windows.window(withID: stray.windowID) else {
+                continue
+            }
+            guard let home = screen(withID: stray.home) else {
+                log.debug("Leaving \(window) on screen \(stray.current), away from screen \(stray.home): no screen has that display's identifier")
                 continue
             }
             guard window.isActive() else {
@@ -465,8 +469,9 @@ extension WindowManager {
                 recordWakeHoldTestLeftStranded(window, on: stray.current, awayFrom: stray.home, because: "its Space is not showing")
                 continue
             }
+            let frameBefore = window.frame()
             window.moveScaled(to: home)
-            log.debug("Put \(window) back from screen \(stray.current) on screen \(stray.home)")
+            log.debug("Put \(window) back from screen \(stray.current) on screen \(stray.home); it was at \(frameLogDescription(frameBefore))")
             recordWakeHoldTestPutBack(window, from: stray.current, to: stray.home)
             moved.append(window)
         }

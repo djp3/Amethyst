@@ -574,12 +574,16 @@ extension AXWindow {
 
 /// Describes a window for a log line as "pid 4821, window 318, frame 0,0 1280x800".
 func windowLogDescription(pid: pid_t, windowID: CGWindowID, frame: CGRect) -> String {
+    return "pid \(pid), window \(windowID), \(frameLogDescription(frame))"
+}
+
+/// Describes a frame for a log line as "frame 0,0 1280x800", or "frame unknown" for a null frame.
+func frameLogDescription(_ frame: CGRect) -> String {
     func number(_ value: CGFloat) -> String {
         return value.isFinite ? String(Int(value.rounded())) : "?"
     }
 
-    let frameText = frame.isNull
+    return frame.isNull
         ? "frame unknown"
         : "frame \(number(frame.origin.x)),\(number(frame.origin.y)) \(number(frame.width))x\(number(frame.height))"
-    return "pid \(pid), window \(windowID), \(frameText)"
 }
