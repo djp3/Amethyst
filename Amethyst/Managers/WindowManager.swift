@@ -1167,7 +1167,7 @@ extension WindowManager {
             }
 
             guard isOnCurrentSpace else {
-                log.debug("Tracking a window on a space that is not showing, without a reflow: \(window)")
+                log.debug("Tracking a window on a space that is not showing, without a reflow: \(window)", context: PrivateWindowTitle(of: window))
                 return
             }
 
