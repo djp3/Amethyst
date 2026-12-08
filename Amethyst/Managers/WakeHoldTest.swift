@@ -76,6 +76,26 @@ final class WakeHoldTest {
         }
     }
 
+    /// A window not on its home display when the put-back looks, and why it is left there, if it is.
+    struct AwayFromHome: Equatable {
+        let place: Place
+        let home: String
+        /// Why the put-back leaves the window where it is, or nil when it is to be put back.
+        let reasonLeft: String?
+    }
+
+    /// A window's frames around a put-back, with the frame of the display it was sent to.
+    struct PutBackFrames: Equatable {
+        let before: CGRect
+        /// The frame the move asks for: the home display's top-left corner, the window no larger than that display.
+        let aimed: CGRect
+        let after: CGRect
+        /// The home display's frame without Dock or menu bar, as the screen the window was sent to has it.
+        let homeFrame: CGRect
+        /// The same frame as macOS reports it now for the display with the home's identifier, or nil when there is none.
+        let currentHomeFrame: CGRect?
+    }
+
     static let shared = WakeHoldTest()
 
     static let defaultFileURL = FileManager.default.homeDirectoryForCurrentUser
@@ -89,6 +109,9 @@ final class WakeHoldTest {
 
     /// How soon after a wake a hold is compared with the places at sleep rather than with the places when it began.
     static let wakePeriod: TimeInterval = 60
+
+    /// How long after a put-back the window's place is checked again.
+    static let putBackCheckDelay: TimeInterval = 1
 
     let fileURL: URL
     private let recording: () -> Bool
@@ -150,7 +173,7 @@ final class WakeHoldTest {
     }
 
     /// Records a hold beginning. The hold is compared with the places at sleep when it begins during sleep or soon after a wake, and otherwise with the places now.
-    func holdBegan(because reason: String, waitingFor expectedScreenIDs: Set<String>, screensAreAsleep: Bool, placesNow: () -> [Place], at now: Date = Date()) {
+    func holdBegan(because reason: String, waitingFor expectedScreenIDs: Set<String>, screensAreAsleep: Bool, placesNow: () -> [Place], displayFrames: [String: CGRect] = [:], at now: Date = Date()) {
         heldSinceWake = true
         holdCount += 1
         let isNearWake = screensAreAsleep || wokeAt.map { now.timeIntervalSince($0) < Self.wakePeriod } ?? false
@@ -159,7 +182,8 @@ final class WakeHoldTest {
         } else {
             holdBaseline = Baseline(label: "when the hold began, after macOS may already have moved windows", date: now, places: Self.index(placesNow()))
         }
-        write(["\(timestamp(now)) Hold began because \(reason). Waiting for \(describeDisplays(expectedScreenIDs)). Comparing with the places \(holdBaseline?.label ?? "unknown")."])
+        write(["\(timestamp(now)) Hold began because \(reason). Waiting for \(describeDisplays(expectedScreenIDs)). Comparing with the places \(holdBaseline?.label ?? "unknown")."]
+            + describe(displayFrames))
     }
 
     func displaysChanged(attached: Set<String>, missing: Set<String>, at now: Date = Date()) {
@@ -168,7 +192,16 @@ final class WakeHoldTest {
         write(["\(timestamp(now)) Displays changed during the hold: \(attached.count) attached, \(missingText)."])
     }
 
-    func holdEnded(after duration: TimeInterval, because reason: String, heldReflows: Int, places: [Place], currentSpaces: [String: Int], spaces: [DisplaySpaces] = [], at now: Date = Date()) {
+    func holdEnded(
+        after duration: TimeInterval,
+        because reason: String,
+        heldReflows: Int,
+        places: [Place],
+        currentSpaces: [String: Int],
+        spaces: [DisplaySpaces] = [],
+        displayFrames: [String: CGRect] = [:],
+        at now: Date = Date()
+    ) {
         rememberDisplayNames()
         var lines = ["\(timestamp(now)) Hold ended after \(describeDuration(duration)) because \(reason); \(heldReflows) reflow requests were held. Displays: \(describeAttachedDisplays())."]
         if let holdBaseline {
@@ -176,14 +209,52 @@ final class WakeHoldTest {
             movedWhenHoldEnded = Set(comparison.moved.map { $0.before.windowID })
             lines += describe(comparison, against: holdBaseline, currentSpaces: currentSpaces)
         }
-        write(lines + describe(spaces))
+        write(lines + describe(spaces) + describe(displayFrames))
     }
 
-    /// Records a window that was left on another display being moved back onto the display it was on before.
-    func putBack(_ place: Place, from screenID: String, to home: String, landedOn landed: String?, at now: Date = Date()) {
+    /**
+     Records the homes the put-back compares windows with, and each window that is not on its home display, saying whether it is to be put back.
+
+     - Parameters:
+        - taken: When the homes were taken.
+        - attachedThen: The displays attached when the homes were taken.
+        - away: Each window not on its home display.
+     */
+    func homesCompared(taken: Date, attachedThen: Set<String>, away: [AwayFromHome], at now: Date = Date()) {
+        rememberDisplayNames()
+        var lines = ["\(timestamp(now)) Put-back: the homes were taken at \(timestamp(taken)), with \(describeDisplays(attachedThen)) attached."]
+        if away.isEmpty {
+            lines.append("    Every window is on its home display.")
+        }
+        for entry in away.sorted(by: { $0.place.windowID < $1.place.windowID }) {
+            let spot = "\(describeWindow(entry.place)), now on \(describeSpot(entry.place)); home \(describeDisplay(entry.home))"
+            if let reason = entry.reasonLeft {
+                lines.append("    Not to put back: \(spot): \(reason).")
+            } else {
+                lines.append("    To put back: \(spot).")
+            }
+        }
+        write(lines)
+    }
+
+    /// Records a window that was left on another display being moved back onto the display it was on before, with its frames when they are known.
+    func putBack(_ place: Place, from screenID: String, to home: String, landedOn landed: String?, frames: PutBackFrames? = nil, at now: Date = Date()) {
         rememberDisplayNames()
         let landing = landed.map { describeDisplay($0) } ?? "no display"
-        write(["\(timestamp(now)) Put \(describeWindow(place)) back from \(describeDisplay(screenID)) on \(describeDisplay(home)); it now lies on \(landing)."])
+        var lines = ["\(timestamp(now)) Put \(describeWindow(place)) back from \(describeDisplay(screenID)) on \(describeDisplay(home)); it now lies on \(landing)."]
+        if let frames {
+            let current = frames.currentHomeFrame.map { $0 == frames.homeFrame ? "the same as macOS reports it now" : "\(Self.describeFrame($0)) as macOS reports it now" }
+                ?? "and macOS reports no display with that identifier now"
+            lines.append("    Frame before \(Self.describeFrame(frames.before)), aimed at \(Self.describeFrame(frames.aimed)), right after \(Self.describeFrame(frames.after)).")
+            lines.append("    \(describeDisplay(home)) without Dock or menu bar: \(Self.describeFrame(frames.homeFrame)) as Amethyst's screen has it, \(current).")
+        }
+        write(lines)
+    }
+
+    /// Records where a window put back lies a moment after the move.
+    func checkedPutBack(_ place: Place, frame: CGRect, after delay: TimeInterval, at now: Date = Date()) {
+        rememberDisplayNames()
+        write(["\(timestamp(now)) \(describeDuration(delay)) after the put-back, \(describeWindow(place)) is on \(describeSpot(place)), frame \(Self.describeFrame(frame))."])
     }
 
     /// Records a window that was left on another display staying there, and why.
@@ -327,6 +398,26 @@ final class WakeHoldTest {
             }
             return "    Spaces on \(describeDisplay(display.screenID)): \(spaces.joined(separator: ", "))."
         }
+    }
+
+    /// Lists each display's frame as Amethyst finds the display: by its frame, in the coordinates window frames use.
+    func describe(_ displayFrames: [String: CGRect]) -> [String] {
+        guard !displayFrames.isEmpty else {
+            return []
+        }
+        let frames = displayFrames.keys.sorted().map { "\(describeDisplay($0)) \(Self.describeFrame(displayFrames[$0]))" }
+        return ["    Display frames: \(frames.joined(separator: ", "))."]
+    }
+
+    /// Describes a frame as "x,y wxh" in whole points.
+    static func describeFrame(_ frame: CGRect?) -> String {
+        guard let frame, !frame.isNull else {
+            return "unknown"
+        }
+        func number(_ value: CGFloat) -> String {
+            return value.isFinite ? String(Int(value.rounded())) : "?"
+        }
+        return "\(number(frame.origin.x)),\(number(frame.origin.y)) \(number(frame.width))x\(number(frame.height))"
     }
 
     static func shortUUID(_ uuid: String) -> String {
