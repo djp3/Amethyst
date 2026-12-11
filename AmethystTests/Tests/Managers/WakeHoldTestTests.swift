@@ -351,6 +351,29 @@ class WakeHoldTestTests: QuickSpec {
                 expect(contents().components(separatedBy: "\n").filter { $0 == line }.count).to(equal(2))
             }
 
+            it("says whether the screen was locked when the screens woke and when the put-back looked") {
+                let recorder = WakeHoldTest(fileURL: fileURL, isRecording: { true })
+                recorder.screensWoke(screenIsLocked: true, at: at(0))
+                recorder.homesCompared(taken: at(-60), attachedThen: ["WIDE"], away: [], screenIsLocked: false, at: at(5))
+
+                let lines = contents().components(separatedBy: "\n")
+                expect(lines.first { $0.contains("Screens woke") }).to(endWith("The screen is locked."))
+                expect(lines.first { $0.contains("Put-back: the homes were taken") }).to(endWith("with display WIDE attached. The screen is unlocked."))
+            }
+
+            it("records homes kept for windows waiting for the screen to unlock, and the unlock") {
+                let recorder = WakeHoldTest(fileURL: fileURL, isRecording: { true })
+                let waiting = [place(8798, on: "WIDE", space: 248), place(308, on: "WIDE", space: 248)]
+                recorder.homesKept(taken: at(0), waiting: waiting, at: at(60))
+                recorder.screenUnlocked(waiting: waiting, after: 1, at: at(120))
+                recorder.screenUnlocked(waiting: [], after: 1, at: at(180))
+
+                expect(contents()).to(contain("Homes kept from "))
+                expect(contents()).to(contain(": 2 windows wait for the screen to unlock: window 308 (Notes), window 8798 (Notes)."))
+                expect(contents()).to(contain("Screen unlocked. Putting back in 1.0 s the windows that waited: window 308 (Notes), window 8798 (Notes)."))
+                expect(contents()).to(contain("Screen unlocked. No window waits to be put back."))
+            }
+
             it("describes an unknown frame") {
                 expect(WakeHoldTest.describeFrame(nil)).to(equal("unknown"))
                 expect(WakeHoldTest.describeFrame(.null)).to(equal("unknown"))

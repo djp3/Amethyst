@@ -307,6 +307,7 @@ final class WindowManager<Application: ApplicationType>: NSObject, Codable {
     }
 
     @objc func screenDidUnlock(_ notification: Notification) {
+        recordWakeHoldTestUnlocked()
         guard !displayHomes.waitingForUnlock.isEmpty else {
             return
         }
@@ -450,6 +451,7 @@ extension WindowManager {
         }
         if !displayHomes.remember(homes, attached: attachedScreenIDs(), at: Date()) {
             log.debug("Keeping the homes: \(displayHomes.waitingForUnlock.count) stranded windows wait for the screen to unlock")
+            recordWakeHoldTestHomesKept()
         }
     }
 
@@ -489,7 +491,7 @@ extension WindowManager {
         let attached = attachedScreenIDs()
         let strays = displayHomes.strays(currentScreenIDs: currentScreenIDs, attached: attached)
         let screenIsLocked = ScreenLock.isLocked()
-        recordWakeHoldTestHomes(currentScreenIDs: currentScreenIDs, attached: attached, strays: strays)
+        recordWakeHoldTestHomes(currentScreenIDs: currentScreenIDs, attached: attached, strays: strays, screenIsLocked: screenIsLocked)
         for stray in strays {
             guard let window = windows.window(withID: stray.windowID) else {
                 continue
@@ -625,7 +627,7 @@ extension WindowManager {
         guard WakeHoldTest.shared.isRecording else {
             return
         }
-        WakeHoldTest.shared.screensWoke()
+        WakeHoldTest.shared.screensWoke(screenIsLocked: ScreenLock.isLocked())
         let number = WakeHoldTest.shared.wakeCount
         DispatchQueue.main.asyncAfter(deadline: .now() + WakeHoldTest.followUpDelay) { [weak self] in
             guard let self, WakeHoldTest.shared.isRecording, WakeHoldTest.shared.wantsWakeFollowUp else {
@@ -690,7 +692,7 @@ extension WindowManager {
     }
 
     /// Records the homes the put-back compares windows with and every window not on its home display.
-    private func recordWakeHoldTestHomes(currentScreenIDs: [Window.WindowID: String], attached: Set<String>, strays: [DisplayHomes<Window.WindowID>.Stray]) {
+    private func recordWakeHoldTestHomes(currentScreenIDs: [Window.WindowID: String], attached: Set<String>, strays: [DisplayHomes<Window.WindowID>.Stray], screenIsLocked: Bool) {
         guard WakeHoldTest.shared.isRecording, let taken = displayHomes.taken else {
             return
         }
@@ -713,7 +715,25 @@ extension WindowManager {
             }
             away.append(WakeHoldTest.AwayFromHome(place: wakeHoldTestPlace(for: window), home: home, reasonLeft: reason))
         }
-        WakeHoldTest.shared.homesCompared(taken: taken, attachedThen: displayHomes.screenIDs, away: away)
+        WakeHoldTest.shared.homesCompared(taken: taken, attachedThen: displayHomes.screenIDs, away: away, screenIsLocked: screenIsLocked)
+    }
+
+    private func recordWakeHoldTestHomesKept() {
+        guard WakeHoldTest.shared.isRecording else {
+            return
+        }
+        WakeHoldTest.shared.homesKept(taken: displayHomes.taken, waiting: wakeHoldTestPlacesWaitingForUnlock())
+    }
+
+    private func recordWakeHoldTestUnlocked() {
+        guard WakeHoldTest.shared.isRecording else {
+            return
+        }
+        WakeHoldTest.shared.screenUnlocked(waiting: wakeHoldTestPlacesWaitingForUnlock(), after: ScreenLock.settleAfterUnlock)
+    }
+
+    private func wakeHoldTestPlacesWaitingForUnlock() -> [WakeHoldTest.Place] {
+        return displayHomes.waitingForUnlock.compactMap { windows.window(withID: $0) }.map { wakeHoldTestPlace(for: $0) }
     }
 
     private func recordWakeHoldTestPutBack(_ window: Window, from screenID: String, to home: Screen, frameBefore: CGRect) {
