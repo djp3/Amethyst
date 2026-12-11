@@ -79,5 +79,43 @@ class DisplayHomesTests: QuickSpec {
                 expect(strays(homes, now: [1: wide], attached: [builtIn, wide]).map { $0.windowID }).to(equal([1]))
             }
         }
+
+        describe("waiting for the screen to unlock") {
+            it("keeps the homes while stranded windows wait") {
+                var homes = DisplayHomes<Int>()
+                homes.remember([1: wide, 2: tall], attached: [builtIn, wide, tall], at: start)
+                homes.wait(forUnlock: [1])
+
+                let taken = homes.remember([1: tall, 2: tall], attached: [builtIn, wide, tall], at: start.addingTimeInterval(60))
+
+                expect(taken).to(beFalse())
+                expect(homes.taken).to(equal(start))
+                expect(homes.homes).to(equal([1: wide, 2: tall]))
+            }
+
+            it("still finds the waiting windows against the homes it kept") {
+                var homes = DisplayHomes<Int>()
+                homes.remember([1: wide, 2: tall], attached: [builtIn, wide, tall], at: start)
+                homes.wait(forUnlock: [1])
+                homes.remember([1: tall, 2: tall], attached: [builtIn, wide, tall], at: start.addingTimeInterval(60))
+
+                let found = strays(homes, now: [1: tall, 2: tall], attached: [builtIn, wide, tall])
+
+                expect(found).to(equal([DisplayHomes<Int>.Stray(windowID: 1, home: wide, current: tall)]))
+            }
+
+            it("takes new homes once no window waits") {
+                var homes = DisplayHomes<Int>()
+                homes.remember([1: wide], attached: [builtIn, wide, tall], at: start)
+                homes.wait(forUnlock: [1])
+                homes.wait(forUnlock: [])
+
+                let taken = homes.remember([1: tall], attached: [builtIn, wide, tall], at: start.addingTimeInterval(60))
+
+                expect(taken).to(beTrue())
+                expect(homes.taken).to(equal(start.addingTimeInterval(60)))
+                expect(homes.homes).to(equal([1: tall]))
+            }
+        }
     }
 }

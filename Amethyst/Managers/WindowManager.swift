@@ -128,6 +128,12 @@ final class WindowManager<Application: ApplicationType>: NSObject, Codable {
         addWorkspaceNotificationObserver(NSWorkspace.willSleepNotification, selector: #selector(screensDidSleep(_:)))
         addWorkspaceNotificationObserver(NSWorkspace.screensDidWakeNotification, selector: #selector(screensDidWake(_:)))
         addWorkspaceNotificationObserver(NSWorkspace.didWakeNotification, selector: #selector(screensDidWake(_:)))
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(screenDidUnlock(_:)),
+            name: ScreenLock.didUnlockNotification,
+            object: nil
+        )
 
         NotificationCenter.default.addObserver(
             self,
@@ -299,6 +305,16 @@ final class WindowManager<Application: ApplicationType>: NSObject, Codable {
         recordWakeHoldTestWake()
         scheduleDisplaySettlingEvaluation()
     }
+
+    @objc func screenDidUnlock(_ notification: Notification) {
+        guard !displayHomes.waitingForUnlock.isEmpty else {
+            return
+        }
+        log.debug("Screen unlocked with \(displayHomes.waitingForUnlock.count) stranded windows waiting to be put back")
+        DispatchQueue.main.asyncAfter(deadline: .now() + ScreenLock.settleAfterUnlock) { [weak self] in
+            self?.putWaitingWindowsBack()
+        }
+    }
 }
 
 // MARK: Display settling
@@ -411,8 +427,8 @@ extension WindowManager {
 
         let putBack = putStrandedWindowsBack()
 
-        // Windows that moved during the hold, and windows just put back, are handed over once to the screen they now lie on.
-        let heldHandOvers = handOversHeldForDisplays.union(putBack.map { $0.id() })
+        // Windows that moved during the hold, and windows just put back, are handed over once to the screen they now lie on. A window waiting for the screen to unlock keeps its place in its home screen's layout until it is put back.
+        let heldHandOvers = handOversHeldForDisplays.union(putBack.moved.map { $0.id() }).subtracting(putBack.waiting)
         handOversHeldForDisplays.removeAll()
         for windowID in heldHandOvers {
             if let window = windows.window(withID: windowID) {
@@ -424,7 +440,7 @@ extension WindowManager {
         hideDisplayHoldHUD()
     }
 
-    /// Takes the display each tracked window is on now as its home.
+    /// Takes the display each tracked window is on now as its home, unless stranded windows wait for the screen to unlock.
     private func rememberDisplayHomes() {
         var homes: [Window.WindowID: String] = [:]
         for window in windows.windows {
@@ -432,17 +448,35 @@ extension WindowManager {
                 homes[window.id()] = screenID
             }
         }
-        displayHomes.remember(homes, attached: attachedScreenIDs(), at: Date())
+        if !displayHomes.remember(homes, attached: attachedScreenIDs(), at: Date()) {
+            log.debug("Keeping the homes: \(displayHomes.waitingForUnlock.count) stranded windows wait for the screen to unlock")
+        }
+    }
+
+    /// Puts back the stranded windows that waited for the screen to unlock, unless a hold has begun since: its end puts them back.
+    private func putWaitingWindowsBack() {
+        let waiting = displayHomes.waitingForUnlock
+        guard !waiting.isEmpty, !displaySettling.isHolding else {
+            return
+        }
+
+        let putBack = putStrandedWindowsBack()
+        for windowID in waiting.union(putBack.moved.map { $0.id() }).subtracting(putBack.waiting) {
+            if let window = windows.window(withID: windowID) {
+                handOverIfMoved(window)
+            }
+        }
+        markAllScreensForReflow()
     }
 
     /**
      Moves each window that macOS left on another display back onto its home display, now that the home display is attached again.
 
-     A window is moved only while it is showing: one that is minimized, whose application is hidden, or that is on a Space no display is showing stays where it is. A moved window lands on the Space its home display is showing, which need not be the Space it came from.
+     A window is moved only while it is showing: one that is minimized, whose application is hidden, or that is on a Space no display is showing stays where it is, and so does one whose frame cannot be read. A moved window lands on the Space its home display is showing, which need not be the Space it came from. While the lock screen is up, nothing is moved: the stranded windows wait for the screen to unlock, and the homes are kept until then.
 
-     - Returns: The windows moved.
+     - Returns: The windows moved, and the stranded windows left to wait for the screen to unlock.
      */
-    private func putStrandedWindowsBack() -> [Window] {
+    private func putStrandedWindowsBack() -> (moved: [Window], waiting: Set<Window.WindowID>) {
         var currentScreenIDs: [Window.WindowID: String] = [:]
         for window in windows.windows {
             if let screenID = window.screen()?.screenID() {
@@ -451,8 +485,10 @@ extension WindowManager {
         }
 
         var moved: [Window] = []
+        var waiting: Set<Window.WindowID> = []
         let attached = attachedScreenIDs()
         let strays = displayHomes.strays(currentScreenIDs: currentScreenIDs, attached: attached)
+        let screenIsLocked = ScreenLock.isLocked()
         recordWakeHoldTestHomes(currentScreenIDs: currentScreenIDs, attached: attached, strays: strays)
         for stray in strays {
             guard let window = windows.window(withID: stray.windowID) else {
@@ -461,6 +497,12 @@ extension WindowManager {
             guard let home = screen(withID: stray.home) else {
                 log.debug("Leaving \(window) on screen \(stray.current), away from screen \(stray.home): no screen has that display's identifier")
                 recordWakeHoldTestLeftStranded(window, on: stray.current, awayFrom: stray.home, because: "no screen has that display's identifier")
+                continue
+            }
+            guard !screenIsLocked else {
+                log.debug("Leaving \(window) on screen \(stray.current), away from screen \(stray.home), until the screen is unlocked")
+                recordWakeHoldTestLeftStranded(window, on: stray.current, awayFrom: stray.home, because: "the screen is locked, so it waits for the screen to unlock")
+                waiting.insert(window.id())
                 continue
             }
             guard window.isActive() else {
@@ -474,12 +516,18 @@ extension WindowManager {
                 continue
             }
             let frameBefore = window.frame()
+            guard !frameBefore.isNull else {
+                log.debug("Leaving \(window) on screen \(stray.current), away from screen \(stray.home): its frame cannot be read")
+                recordWakeHoldTestLeftStranded(window, on: stray.current, awayFrom: stray.home, because: "its position cannot be read")
+                continue
+            }
             window.moveScaled(to: home)
             log.debug("Put \(window) back from screen \(stray.current) on screen \(stray.home); it was at \(frameLogDescription(frameBefore))")
             recordWakeHoldTestPutBack(window, from: stray.current, to: home, frameBefore: frameBefore)
             moved.append(window)
         }
-        return moved
+        displayHomes.wait(forUnlock: waiting)
+        return (moved, waiting)
     }
 
     /// Shows on every screen that Amethyst is waiting for displays, while the layout HUD is enabled.

@@ -268,6 +268,23 @@ extension DisplaySettlingPolicy.Reason: CustomStringConvertible {
     }
 }
 
+/// The lock screen. While it is up, macOS neither reports where other applications' windows are nor moves them.
+enum ScreenLock {
+    /// Posted to the distributed notification center when the user unlocks the screen.
+    static let didUnlockNotification = Notification.Name("com.apple.screenIsUnlocked")
+
+    /// How long after the screen unlocks windows are moved, so that applications answer again first.
+    static let settleAfterUnlock: TimeInterval = 1
+
+    /// Whether the lock screen is up now.
+    static func isLocked() -> Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else {
+            return false
+        }
+        return session["CGSSessionScreenIsLocked"] as? Bool ?? false
+    }
+}
+
 /// Passes on macOS's display reconfiguration notices, which arrive before the list of screens is updated.
 final class DisplayReconfigurationObserver {
     private let handler: (CGDirectDisplayID, CGDisplayChangeSummaryFlags) -> Void

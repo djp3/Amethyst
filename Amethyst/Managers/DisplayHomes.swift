@@ -12,6 +12,8 @@ import Foundation
  Remembers which display each window was on before a display dropped out, so that a window macOS leaves on another display can be put back once the displays settle.
 
  While a display is missing, macOS moves its windows onto the displays that remain, and when the display returns it does not always move every one of them back. A window counts as stranded when its display is attached again and the window lies on another display that was also attached when the homes were taken. A window now on a display that was not attached then is left alone, because macOS moves windows onto a newly connected display on purpose, as when a laptop that slept on its own wakes at a desk.
+
+ While the lock screen is up, macOS neither reports where other applications' windows are nor moves them, so stranded windows found then wait for the screen to unlock. Until they have been put back, the homes are kept: taking new ones at the next sleep would make the displays the windows were stranded on their homes.
  */
 struct DisplayHomes<WindowID: Hashable> {
     /// A window on another display than the one it was on when the homes were taken.
@@ -29,12 +31,28 @@ struct DisplayHomes<WindowID: Hashable> {
     private(set) var screenIDs: Set<String> = []
     /// When the homes were taken, or nil before they first are.
     private(set) var taken: Date?
+    /// The stranded windows left where they are until the screen is unlocked.
+    private(set) var waitingForUnlock: Set<WindowID> = []
 
-    /// Takes each window's display as its home, along with the displays attached now.
-    mutating func remember(_ homes: [WindowID: String], attached screenIDs: Set<String>, at now: Date) {
+    /**
+     Takes each window's display as its home, along with the displays attached now, unless stranded windows wait for the screen to unlock: then the homes they are to go back to are kept.
+
+     - Returns: Whether the homes were taken.
+     */
+    @discardableResult
+    mutating func remember(_ homes: [WindowID: String], attached screenIDs: Set<String>, at now: Date) -> Bool {
+        guard waitingForUnlock.isEmpty else {
+            return false
+        }
         self.homes = homes
         self.screenIDs = screenIDs
         taken = now
+        return true
+    }
+
+    /// Sets the stranded windows that wait for the screen to unlock, in place of any that waited before.
+    mutating func wait(forUnlock windowIDs: Set<WindowID>) {
+        waitingForUnlock = windowIDs
     }
 
     /**
