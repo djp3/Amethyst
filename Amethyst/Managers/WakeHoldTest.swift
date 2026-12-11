@@ -162,14 +162,14 @@ final class WakeHoldTest {
         ] + places.sorted { $0.windowID < $1.windowID }.map { "    \(describe($0))" } + describe(spaces))
     }
 
-    func screensWoke(at now: Date = Date()) {
+    func screensWoke(screenIsLocked: Bool? = nil, at now: Date = Date()) {
         rememberDisplayNames()
         wokeAt = now
         wakeCount += 1
         screensAreAsleep = false
         heldSinceWake = false
         let asleep = sleptAt.map { " after \(describeDuration(now.timeIntervalSince($0)))" } ?? ""
-        write(["\(timestamp(now)) Screens woke\(asleep). Displays: \(describeAttachedDisplays())."])
+        write(["\(timestamp(now)) Screens woke\(asleep). Displays: \(describeAttachedDisplays()).\(Self.describeLock(screenIsLocked))"])
     }
 
     /// Records a hold beginning. The hold is compared with the places at sleep when it begins during sleep or soon after a wake, and otherwise with the places now.
@@ -220,9 +220,9 @@ final class WakeHoldTest {
         - attachedThen: The displays attached when the homes were taken.
         - away: Each window not on its home display.
      */
-    func homesCompared(taken: Date, attachedThen: Set<String>, away: [AwayFromHome], at now: Date = Date()) {
+    func homesCompared(taken: Date, attachedThen: Set<String>, away: [AwayFromHome], screenIsLocked: Bool? = nil, at now: Date = Date()) {
         rememberDisplayNames()
-        var lines = ["\(timestamp(now)) Put-back: the homes were taken at \(timestamp(taken)), with \(describeDisplays(attachedThen)) attached."]
+        var lines = ["\(timestamp(now)) Put-back: the homes were taken at \(timestamp(taken)), with \(describeDisplays(attachedThen)) attached.\(Self.describeLock(screenIsLocked))"]
         if away.isEmpty {
             lines.append("    Every window is on its home display.")
         }
@@ -255,6 +255,25 @@ final class WakeHoldTest {
     func checkedPutBack(_ place: Place, frame: CGRect, after delay: TimeInterval, at now: Date = Date()) {
         rememberDisplayNames()
         write(["\(timestamp(now)) \(describeDuration(delay)) after the put-back, \(describeWindow(place)) is on \(describeSpot(place)), frame \(Self.describeFrame(frame))."])
+    }
+
+    /// Records the homes being kept, rather than taken again, because stranded windows wait for the screen to unlock.
+    func homesKept(taken: Date?, waiting: [Place], at now: Date = Date()) {
+        rememberDisplayNames()
+        let since = taken.map { " from \(timestamp($0))" } ?? ""
+        let windows = waiting.sorted { $0.windowID < $1.windowID }.map { describeWindow($0) }.joined(separator: ", ")
+        write(["\(timestamp(now)) Homes kept\(since): \(waiting.count) \(waiting.count == 1 ? "window waits" : "windows wait") for the screen to unlock: \(windows)."])
+    }
+
+    /// Records the screen being unlocked, and the stranded windows that waited for it, which are put back after a moment.
+    func screenUnlocked(waiting: [Place], after delay: TimeInterval, at now: Date = Date()) {
+        rememberDisplayNames()
+        guard !waiting.isEmpty else {
+            write(["\(timestamp(now)) Screen unlocked. No window waits to be put back."])
+            return
+        }
+        let windows = waiting.sorted { $0.windowID < $1.windowID }.map { describeWindow($0) }.joined(separator: ", ")
+        write(["\(timestamp(now)) Screen unlocked. Putting back in \(describeDuration(delay)) the windows that waited: \(windows)."])
     }
 
     /// Records a window that was left on another display staying there, and why.
@@ -407,6 +426,14 @@ final class WakeHoldTest {
         }
         let frames = displayFrames.keys.sorted().map { "\(describeDisplay($0)) \(Self.describeFrame(displayFrames[$0]))" }
         return ["    Display frames: \(frames.joined(separator: ", "))."]
+    }
+
+    /// Describes whether the screen is locked, as a sentence to follow another, or nothing when that is not known.
+    static func describeLock(_ screenIsLocked: Bool?) -> String {
+        guard let screenIsLocked else {
+            return ""
+        }
+        return screenIsLocked ? " The screen is locked." : " The screen is unlocked."
     }
 
     /// Describes a frame as "x,y wxh" in whole points.
