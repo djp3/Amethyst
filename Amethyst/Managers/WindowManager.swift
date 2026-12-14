@@ -1461,37 +1461,29 @@ extension WindowManager: MouseStateKeeperDelegate {
         // need to flip mouse coordinate system to fit Amethyst https://stackoverflow.com/a/45289010/2063546
         let pointerLocation = Screen.convertFromCocoa(NSPointToCGPoint(NSEvent.mouseLocation))
 
-        // A window dragged against the menu bar or the edge of the screen stops while the pointer carries on, so when nothing lies under the pointer the drop point is the point of the window nearest to it.
-        var dropPoints = [pointerLocation]
-        let nearestPoint = draggedWindow.frame().nearestPoint(to: pointerLocation)
-        if nearestPoint != pointerLocation {
-            dropPoints.append(nearestPoint)
+        // A window dragged against the menu bar stops while the pointer carries on, so when nothing lies under the pointer the drop point is the point of the window nearest to it, inside the area the layout tiles.
+        let target = DropTarget(dropping: draggedWindow, frame: draggedWindow.frame(), at: pointerLocation, tiledArea: screen.adjustedFrame()) { point in
+            window(under: point, on: screen, besides: draggedWindow)
         }
 
-        for dropPoint in dropPoints {
-            guard let targetWindow = window(under: dropPoint, on: screen, besides: draggedWindow) else {
-                continue
-            }
-
-            // Dropped back on its own tile: the reflow puts it in place.
-            guard targetWindow != draggedWindow else {
-                log.debug("Dropped \(draggedWindow) on its own tile: putting it back", context: PrivateWindowTitle(of: draggedWindow))
-                break
-            }
-
+        switch target {
+        case let .window(targetWindow):
             log.debug("Dropped \(draggedWindow) on \(targetWindow): swapping them", context: PrivateWindowTitle(of: draggedWindow))
             executeTransition(.switchWindows(draggedWindow, targetWindow))
-            return
+        case .ownTile:
+            // Dropped back on its own tile: the reflow puts it in place.
+            log.debug("Dropped \(draggedWindow) on its own tile: putting it back", context: PrivateWindowTitle(of: draggedWindow))
+            markScreenForReflow(screen)
+        case .nothing:
+            // Dropped on no other window: the reflow puts it back where the layout has it.
+            log.debug("Dropped \(draggedWindow) on no window: putting it back", context: PrivateWindowTitle(of: draggedWindow))
+            markScreenForReflow(screen)
         }
-
-        // Dropped on no other window: the reflow puts it back where the layout has it.
-        log.debug("Dropped \(draggedWindow) on no window: putting it back", context: PrivateWindowTitle(of: draggedWindow))
-        markScreenForReflow(screen)
     }
 
-    /// The window whose tile holds `point` according to the current layout, or failing that the window on screen whose frame holds it, other than `draggedWindow`.
+    /// The window whose tile holds `point` according to the current layout of `screen`, or failing that the window on `screen` whose frame holds it, other than `draggedWindow`.
     private func window(under point: CGPoint, on screen: Screen, besides draggedWindow: Window) -> Window? {
-        if let screenManager: ScreenManager<WindowManager<Application>> = focusedScreenManager(), let layout = screenManager.currentLayout {
+        if let screenManager = screenManager(for: screen), let layout = screenManager.currentLayout {
             let windowSet = windows.windowSet(forActiveWindowsOnScreen: screen)
             if let layoutWindow = layout.windowAtPoint(point, of: windowSet, on: screen), let framedWindow = windows.window(withID: layoutWindow.id) {
                 return framedWindow
