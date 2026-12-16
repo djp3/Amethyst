@@ -274,6 +274,7 @@ final class WindowManager<Application: ApplicationType>: NSObject, Codable {
 
         windows.regenerateActiveIDCache()
         markAllScreensForReflow()
+        scheduleSpaceWaitCheck()
     }
 
     @objc func screenParametersDidChange(_ notification: Notification) {
@@ -441,7 +442,7 @@ extension WindowManager {
         hideDisplayHoldHUD()
     }
 
-    /// Takes the display each tracked window is on now as its home, unless stranded windows wait for the screen to unlock.
+    /// Takes the display each tracked window is on now as its home, unless stranded windows wait for the screen to unlock. A window waiting for its Space to show keeps its home.
     private func rememberDisplayHomes() {
         var homes: [Window.WindowID: String] = [:]
         for window in windows.windows {
@@ -452,7 +453,44 @@ extension WindowManager {
         if !displayHomes.remember(homes, attached: attachedScreenIDs(), at: Date()) {
             log.debug("Keeping the homes: \(displayHomes.waitingForUnlock.count) stranded windows wait for the screen to unlock")
             recordWakeHoldTestHomesKept()
+        } else if !displayHomes.waitingForSpace.isEmpty {
+            log.debug("Took the homes, keeping the old ones of \(displayHomes.waitingForSpace.count) stranded windows that wait for their Space to show")
         }
+    }
+
+    /// Looks again, a moment after the active Space changes, at the stranded windows waiting for their Space to show.
+    private func scheduleSpaceWaitCheck() {
+        guard !displayHomes.waitingForSpace.isEmpty else {
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + DisplayHomes<Window.WindowID>.settleAfterSpaceChange) { [weak self] in
+            self?.putWindowsWaitingForSpaceBack()
+        }
+    }
+
+    /**
+     Puts back the stranded windows that waited for their Space to show, now that the active Space has changed. Only those windows are looked at: any other window away from its home since the homes were taken may have been moved there by the user.
+
+     Nothing is done while the screens are asleep, while a hold lasts, or while the screen is locked or windows wait for it to unlock: the put-backs at the end of the hold and after the unlock look at these windows too.
+     */
+    private func putWindowsWaitingForSpaceBack() {
+        let waiting = displayHomes.waitingForSpace
+        guard !waiting.isEmpty,
+            displayHomes.waitingForUnlock.isEmpty,
+            !displaySettling.isHolding,
+            !displaySettling.screensAreAsleep,
+            !ScreenLock.isLocked() else {
+            return
+        }
+
+        let putBack = putStrandedWindowsBack(among: waiting)
+        guard !putBack.moved.isEmpty else {
+            return
+        }
+        for window in putBack.moved {
+            handOverIfMoved(window)
+        }
+        markAllScreensForReflow()
     }
 
     /// Puts back the stranded windows that waited for the screen to unlock, unless a hold has begun since: its end puts them back.
@@ -474,11 +512,12 @@ extension WindowManager {
     /**
      Moves each window that macOS left on another display back onto its home display, now that the home display is attached again.
 
-     A window is moved only while it is showing: one that is minimized, whose application is hidden, or that is on a Space no display is showing stays where it is, and so does one whose frame cannot be read. A moved window lands on the Space its home display is showing, which need not be the Space it came from. While the lock screen is up, nothing is moved: the stranded windows wait for the screen to unlock, and the homes are kept until then.
+     A window is moved only while it is showing: one that is minimized, whose application is hidden, or that is on a Space no display is showing stays where it is, and so does one whose frame cannot be read. A window on a Space no display is showing waits for its Space to show, keeping its home. A moved window lands on the Space its home display is showing, which need not be the Space it came from. While the lock screen is up, nothing is moved: the stranded windows wait for the screen to unlock, and the homes are kept until then.
 
+     - Parameter windowIDs: The only windows to look at, or nil to look at every stranded window. Windows not looked at keep waiting as they were.
      - Returns: The windows moved, and the stranded windows left to wait for the screen to unlock.
      */
-    private func putStrandedWindowsBack() -> (moved: [Window], waiting: Set<Window.WindowID>) {
+    private func putStrandedWindowsBack(among windowIDs: Set<Window.WindowID>? = nil) -> (moved: [Window], waiting: Set<Window.WindowID>) {
         var currentScreenIDs: [Window.WindowID: String] = [:]
         for window in windows.windows {
             if let screenID = window.screen()?.screenID() {
@@ -488,8 +527,9 @@ extension WindowManager {
 
         var moved: [Window] = []
         var waiting: Set<Window.WindowID> = []
+        var waitingForSpace: Set<Window.WindowID> = []
         let attached = attachedScreenIDs()
-        let strays = displayHomes.strays(currentScreenIDs: currentScreenIDs, attached: attached)
+        let strays = displayHomes.strays(currentScreenIDs: currentScreenIDs, attached: attached).filter { windowIDs?.contains($0.windowID) ?? true }
         let screenIsLocked = ScreenLock.isLocked()
         recordWakeHoldTestHomes(currentScreenIDs: currentScreenIDs, attached: attached, strays: strays, screenIsLocked: screenIsLocked)
         for stray in strays {
@@ -513,8 +553,9 @@ extension WindowManager {
                 continue
             }
             guard window.isOnScreen() else {
-                log.debug("Leaving \(window) on screen \(stray.current), away from screen \(stray.home): its Space is not showing")
-                recordWakeHoldTestLeftStranded(window, on: stray.current, awayFrom: stray.home, because: "its Space is not showing")
+                log.debug("Leaving \(window) on screen \(stray.current), away from screen \(stray.home), until its Space shows")
+                recordWakeHoldTestLeftStranded(window, on: stray.current, awayFrom: stray.home, because: "its Space is not showing, so it waits for its Space to show")
+                waitingForSpace.insert(window.id())
                 continue
             }
             let frameBefore = window.frame()
@@ -528,7 +569,13 @@ extension WindowManager {
             recordWakeHoldTestPutBack(window, from: stray.current, to: home, frameBefore: frameBefore)
             moved.append(window)
         }
-        displayHomes.wait(forUnlock: waiting)
+        if let windowIDs {
+            displayHomes.wait(forUnlock: displayHomes.waitingForUnlock.union(waiting))
+            displayHomes.wait(forSpace: displayHomes.waitingForSpace.subtracting(windowIDs).union(waitingForSpace))
+        } else {
+            displayHomes.wait(forUnlock: waiting)
+            displayHomes.wait(forSpace: waitingForSpace)
+        }
         return (moved, waiting)
     }
 

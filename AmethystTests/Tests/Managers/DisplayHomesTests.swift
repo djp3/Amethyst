@@ -117,5 +117,69 @@ class DisplayHomesTests: QuickSpec {
                 expect(homes.homes).to(equal([1: tall]))
             }
         }
+
+        describe("waiting for a Space to show") {
+            it("keeps only the waiting window's home when it takes new ones") {
+                var homes = DisplayHomes<Int>()
+                homes.remember([1: wide, 2: tall], attached: [builtIn, wide, tall], at: start)
+                homes.wait(forSpace: [1])
+
+                let taken = homes.remember([1: tall, 2: wide], attached: [builtIn, wide, tall], at: start.addingTimeInterval(60))
+
+                expect(taken).to(beTrue())
+                expect(homes.taken).to(equal(start.addingTimeInterval(60)))
+                expect(homes.homes).to(equal([1: wide, 2: wide]))
+                expect(homes.waitingForSpace).to(equal([1]))
+            }
+
+            it("still finds the waiting window against the home it kept") {
+                var homes = DisplayHomes<Int>()
+                homes.remember([1: wide, 2: tall], attached: [builtIn, wide, tall], at: start)
+                homes.wait(forSpace: [1])
+                homes.remember([1: tall, 2: wide], attached: [builtIn, wide, tall], at: start.addingTimeInterval(60))
+
+                let found = strays(homes, now: [1: tall, 2: wide], attached: [builtIn, wide, tall])
+
+                expect(found).to(equal([DisplayHomes<Int>.Stray(windowID: 1, home: wide, current: tall)]))
+            }
+
+            it("stops waiting for a window that has closed or lies on no display") {
+                var homes = DisplayHomes<Int>()
+                homes.remember([1: wide, 2: tall], attached: [builtIn, wide, tall], at: start)
+                homes.wait(forSpace: [1])
+                homes.remember([2: tall], attached: [builtIn, wide, tall], at: start.addingTimeInterval(60))
+
+                expect(homes.waitingForSpace).to(beEmpty())
+                expect(homes.homes).to(equal([2: tall]))
+
+                homes.remember([1: tall, 2: tall], attached: [builtIn, wide, tall], at: start.addingTimeInterval(120))
+
+                expect(homes.homes).to(equal([1: tall, 2: tall]))
+            }
+
+            it("takes the window's new home once it no longer waits") {
+                var homes = DisplayHomes<Int>()
+                homes.remember([1: wide], attached: [builtIn, wide, tall], at: start)
+                homes.wait(forSpace: [1])
+                homes.wait(forSpace: [])
+
+                homes.remember([1: tall], attached: [builtIn, wide, tall], at: start.addingTimeInterval(60))
+
+                expect(homes.homes).to(equal([1: tall]))
+            }
+
+            it("keeps every home while other windows wait for the screen to unlock") {
+                var homes = DisplayHomes<Int>()
+                homes.remember([1: wide, 2: tall, 3: builtIn], attached: [builtIn, wide, tall], at: start)
+                homes.wait(forSpace: [1])
+                homes.wait(forUnlock: [2])
+
+                let taken = homes.remember([1: tall, 2: wide, 3: wide], attached: [builtIn, wide, tall], at: start.addingTimeInterval(60))
+
+                expect(taken).to(beFalse())
+                expect(homes.taken).to(equal(start))
+                expect(homes.homes).to(equal([1: wide, 2: tall, 3: builtIn]))
+            }
+        }
     }
 }
