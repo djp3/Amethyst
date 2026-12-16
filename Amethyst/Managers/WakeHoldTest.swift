@@ -219,10 +219,12 @@ final class WakeHoldTest {
         - taken: When the homes were taken.
         - attachedThen: The displays attached when the homes were taken.
         - away: Each window not on its home display.
+        - afterSpaceChange: Whether the put-back looks only at the windows waiting for their Space to show, after the active Space changed.
      */
-    func homesCompared(taken: Date, attachedThen: Set<String>, away: [AwayFromHome], screenIsLocked: Bool? = nil, at now: Date = Date()) {
+    func homesCompared(taken: Date, attachedThen: Set<String>, away: [AwayFromHome], screenIsLocked: Bool? = nil, afterSpaceChange: Bool = false, at now: Date = Date()) {
         rememberDisplayNames()
-        var lines = ["\(timestamp(now)) Put-back: the homes were taken at \(timestamp(taken)), with \(describeDisplays(attachedThen)) attached.\(Self.describeLock(screenIsLocked))"]
+        let heading = afterSpaceChange ? "Put-back after the active Space changed, of the windows waiting for their Space" : "Put-back"
+        var lines = ["\(timestamp(now)) \(heading): the homes were taken at \(timestamp(taken)), with \(describeDisplays(attachedThen)) attached.\(Self.describeLock(screenIsLocked))"]
         if away.isEmpty {
             lines.append("    Every window is on its home display.")
         }
@@ -263,6 +265,14 @@ final class WakeHoldTest {
         let since = taken.map { " from \(timestamp($0))" } ?? ""
         let windows = waiting.sorted { $0.windowID < $1.windowID }.map { describeWindow($0) }.joined(separator: ", ")
         write(["\(timestamp(now)) Homes kept\(since): \(waiting.count) \(waiting.count == 1 ? "window waits" : "windows wait") for the screen to unlock: \(windows)."])
+    }
+
+    /// Records the homes being taken again while stranded windows wait for their Space to show, each of which keeps the home it had.
+    func homesKeptForSpace(waiting: [Place], at now: Date = Date()) {
+        rememberDisplayNames()
+        let windows = waiting.sorted { $0.windowID < $1.windowID }.map { describeWindow($0) }.joined(separator: ", ")
+        let waits = waiting.count == 1 ? "window waiting for its Space to show keeps its home" : "windows waiting for their Space to show keep their homes"
+        write(["\(timestamp(now)) Homes taken; \(waiting.count) \(waits) from before: \(windows)."])
     }
 
     /// Records the screen being unlocked, and the stranded windows that waited for it, which are put back after a moment.

@@ -14,6 +14,8 @@ import Foundation
  While a display is missing, macOS moves its windows onto the displays that remain, and when the display returns it does not always move every one of them back. A window counts as stranded when its display is attached again and the window lies on another display that was also attached when the homes were taken. A window now on a display that was not attached then is left alone, because macOS moves windows onto a newly connected display on purpose, as when a laptop that slept on its own wakes at a desk.
 
  While the lock screen is up, macOS neither reports where other applications' windows are nor moves them, so stranded windows found then wait for the screen to unlock. Until they have been put back, the homes are kept: taking new ones at the next sleep would make the displays the windows were stranded on their homes.
+
+ A stranded window on a Space no display is showing cannot be moved either, and that Space may not show for hours, while the user goes on arranging windows. Such a window waits for its Space to show, and only its own home is kept when the homes are taken again: every other window's home follows the user.
  */
 struct DisplayHomes<WindowID: Hashable> {
     /// A window on another display than the one it was on when the homes were taken.
@@ -33,9 +35,18 @@ struct DisplayHomes<WindowID: Hashable> {
     private(set) var taken: Date?
     /// The stranded windows left where they are until the screen is unlocked.
     private(set) var waitingForUnlock: Set<WindowID> = []
+    /// The stranded windows left where they are until a display shows their Space.
+    private(set) var waitingForSpace: Set<WindowID> = []
+
+    /// How long after the active Space changes the windows waiting for their Space are looked at again, so that the window server lists the newly shown Space's windows as on screen first.
+    static var settleAfterSpaceChange: TimeInterval {
+        return 0.5
+    }
 
     /**
      Takes each window's display as its home, along with the displays attached now, unless stranded windows wait for the screen to unlock: then the homes they are to go back to are kept.
+
+     A window waiting for its Space to show keeps the home it is to go back to. One missing from `homes`, because it has closed or lies on no display, stops waiting.
 
      - Returns: Whether the homes were taken.
      */
@@ -43,6 +54,11 @@ struct DisplayHomes<WindowID: Hashable> {
     mutating func remember(_ homes: [WindowID: String], attached screenIDs: Set<String>, at now: Date) -> Bool {
         guard waitingForUnlock.isEmpty else {
             return false
+        }
+        var homes = homes
+        waitingForSpace = waitingForSpace.filter { homes[$0] != nil && self.homes[$0] != nil }
+        for windowID in waitingForSpace {
+            homes[windowID] = self.homes[windowID]
         }
         self.homes = homes
         self.screenIDs = screenIDs
@@ -53,6 +69,11 @@ struct DisplayHomes<WindowID: Hashable> {
     /// Sets the stranded windows that wait for the screen to unlock, in place of any that waited before.
     mutating func wait(forUnlock windowIDs: Set<WindowID>) {
         waitingForUnlock = windowIDs
+    }
+
+    /// Sets the stranded windows that wait for a display to show their Space, in place of any that waited before.
+    mutating func wait(forSpace windowIDs: Set<WindowID>) {
+        waitingForSpace = windowIDs
     }
 
     /**
