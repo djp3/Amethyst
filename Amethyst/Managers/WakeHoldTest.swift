@@ -239,11 +239,14 @@ final class WakeHoldTest {
         write(lines)
     }
 
-    /// Records a window that was left on another display being moved back onto the display it was on before, with its frames when they are known.
-    func putBack(_ place: Place, from screenID: String, to home: String, landedOn landed: String?, frames: PutBackFrames? = nil, at now: Date = Date()) {
+    /// Records a window that was left on another display being moved back onto the display it was on before, with its frames when they are known, and the display whose animation was moving it and let go of it first, if any.
+    func putBack(_ place: Place, from screenID: String, to home: String, landedOn landed: String?, frames: PutBackFrames? = nil, animatedBy animatingScreenID: String? = nil, at now: Date = Date()) {
         rememberDisplayNames()
         let landing = landed.map { describeDisplay($0) } ?? "no display"
         var lines = ["\(timestamp(now)) Put \(describeWindow(place)) back from \(describeDisplay(screenID)) on \(describeDisplay(home)); it now lies on \(landing)."]
+        if let animatingScreenID {
+            lines.append("    An animation on \(describeDisplay(animatingScreenID)) was moving it and let go of it first.")
+        }
         if let frames {
             let current = frames.currentHomeFrame.map { $0 == frames.homeFrame ? "the same as macOS reports it now" : "\(Self.describeFrame($0)) as macOS reports it now" }
                 ?? "and macOS reports no display with that identifier now"

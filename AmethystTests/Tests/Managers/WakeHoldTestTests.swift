@@ -267,6 +267,17 @@ class WakeHoldTestTests: QuickSpec {
                 expect(contents()).to(contain("Left window 81101 (Notes) on display TALL, away from display WIDE: its Space is not showing."))
             }
 
+            it("records the display whose animation let go of a window put back, and nothing when no animation was moving it") {
+                let recorder = WakeHoldTest(fileURL: fileURL, isRecording: { true })
+                recorder.putBack(place(102754, on: "TALL", space: 1660), from: "WIDE", to: "TALL", landedOn: "TALL", animatedBy: "WIDE", at: at(0))
+                recorder.putBack(place(104424, on: "TALL", space: 1660), from: "WIDE", to: "TALL", landedOn: "TALL", at: at(1))
+
+                let text = contents()
+                expect(text).to(contain("Put window 102754 (Notes) back from display WIDE on display TALL; it now lies on display TALL.\n    An animation on display WIDE was moving it and let go of it first.\n"))
+                expect(text).to(contain("Put window 104424 (Notes) back from display WIDE on display TALL; it now lies on display TALL.\n"))
+                expect(text.components(separatedBy: "An animation on").count) == 2
+            }
+
             it("records a put-back's frames and whether macOS reports the home display where Amethyst's screen has it") {
                 let recorder = WakeHoldTest(fileURL: fileURL, isRecording: { true })
                 let home = CGRect(x: -962, y: -1570, width: 3840, height: 1570)
