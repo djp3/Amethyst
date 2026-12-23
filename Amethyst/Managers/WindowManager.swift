@@ -513,7 +513,7 @@ extension WindowManager {
     /**
      Moves each window that macOS left on another display back onto its home display, now that the home display is attached again.
 
-     A window is moved only while it is showing: one that is minimized, whose application is hidden, or that is on a Space no display is showing stays where it is, and so does one whose frame cannot be read. A window on a Space no display is showing waits for its Space to show, keeping its home. A moved window lands on the Space its home display is showing, which need not be the Space it came from. While the lock screen is up, nothing is moved: the stranded windows wait for the screen to unlock, and the homes are kept until then.
+     A window is moved only while it is showing: one that is minimized, whose application is hidden, or that is on a Space no display is showing stays where it is, and so does one whose frame cannot be read. A window on a Space no display is showing waits for its Space to show, keeping its home. A moved window lands on the Space its home display is showing, which need not be the Space it came from. Any animation moving a window is made to let go of it before the window is moved, as a throw does. While the lock screen is up, nothing is moved: the stranded windows wait for the screen to unlock, and the homes are kept until then.
 
      - Parameter windowIDs: The only windows to look at, or nil to look at every stranded window. Windows not looked at keep waiting as they were.
      - Returns: The windows moved, and the stranded windows left to wait for the screen to unlock.
@@ -565,9 +565,12 @@ extension WindowManager {
                 recordWakeHoldTestLeftStranded(window, on: stray.current, awayFrom: stray.home, because: "its position cannot be read")
                 continue
             }
+            let animatingScreenID = AnimatingWindows.shared.screenID(for: window.cgID())
+            // An animation still sliding the window into a tile on the display it was left on must let go, or it carries the window back there.
+            unpark(window, handedOff: AnimatingWindows.shared.handOff([window.cgID()]))
             window.moveScaled(to: home)
             log.debug("Put \(window) back from screen \(stray.current) on screen \(stray.home); it was at \(frameLogDescription(frameBefore))")
-            recordWakeHoldTestPutBack(window, from: stray.current, to: home, frameBefore: frameBefore)
+            recordWakeHoldTestPutBack(window, from: stray.current, to: home, frameBefore: frameBefore, animatedBy: animatingScreenID)
             moved.append(window)
         }
         if let windowIDs {
@@ -798,7 +801,7 @@ extension WindowManager {
         return displayHomes.waitingForUnlock.compactMap { windows.window(withID: $0) }.map { wakeHoldTestPlace(for: $0) }
     }
 
-    private func recordWakeHoldTestPutBack(_ window: Window, from screenID: String, to home: Screen, frameBefore: CGRect) {
+    private func recordWakeHoldTestPutBack(_ window: Window, from screenID: String, to home: Screen, frameBefore: CGRect, animatedBy animatingScreenID: String?) {
         guard WakeHoldTest.shared.isRecording, let homeID = home.screenID() else {
             return
         }
@@ -814,7 +817,7 @@ extension WindowManager {
             homeFrame: homeFrame,
             currentHomeFrame: Screen.availableScreens.first { $0.screenID() == homeID }?.frameWithoutDockOrMenu()
         )
-        WakeHoldTest.shared.putBack(wakeHoldTestPlace(for: window), from: screenID, to: homeID, landedOn: window.screen()?.screenID(), frames: frames)
+        WakeHoldTest.shared.putBack(wakeHoldTestPlace(for: window), from: screenID, to: homeID, landedOn: window.screen()?.screenID(), frames: frames, animatedBy: animatingScreenID)
         DispatchQueue.main.asyncAfter(deadline: .now() + WakeHoldTest.putBackCheckDelay) { [weak self] in
             guard let self, WakeHoldTest.shared.isRecording else {
                 return
