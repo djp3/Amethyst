@@ -66,6 +66,18 @@ struct DisplayHomes<WindowID: Hashable> {
         return true
     }
 
+    /**
+     The home to take for a window when a hold begins without the homes taken at sleep: the display whose layout last placed the window, or the display the window lies on if it floats or no layout has placed it.
+
+     By the time a hold begins, macOS may already be moving windows off the display that is dropping out, and which display a window seems to lie on can be wrong. Reflows are held from the moment the display begins to drop, so the layouts still say where the windows were. A floating window is placed by no layout, so the display it lies on is the better guess.
+     */
+    static func homeWhenHoldBegins(layoutScreenID: String?, isFloating: Bool, currentScreenID: () -> String?) -> String? {
+        if !isFloating, let layoutScreenID {
+            return layoutScreenID
+        }
+        return currentScreenID()
+    }
+
     /// Sets the stranded windows that wait for the screen to unlock, in place of any that waited before.
     mutating func wait(forUnlock windowIDs: Set<WindowID>) {
         waitingForUnlock = windowIDs

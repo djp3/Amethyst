@@ -359,9 +359,9 @@ extension WindowManager {
     private func beginDisplayHold(because reason: String) {
         heldReflowCount = 0
         displayHoldWindowScreenIDs.removeAll()
-        // A hold that begins during sleep or soon after waking keeps the homes taken at sleep, from before macOS moved anything.
+        // A hold that begins during sleep or soon after waking keeps the homes taken at sleep, from before macOS moved anything. Any other hold takes them from the layouts, since macOS may already be moving windows.
         if displaySettling.hold?.isNearWake != true || displayHomes.taken == nil {
-            rememberDisplayHomes()
+            rememberDisplayHomes(holdIsBeginning: true)
         }
         let expected = displaySettling.hold?.expectedScreenIDs.sorted() ?? []
         log.debug("Holding reflows while displays settle, because \(reason); waiting for \(expected)")
@@ -442,15 +442,30 @@ extension WindowManager {
         hideDisplayHoldHUD()
     }
 
-    /// Takes the display each tracked window is on now as its home, unless stranded windows wait for the screen to unlock. A window waiting for its Space to show keeps its home.
-    private func rememberDisplayHomes() {
+    /**
+     Takes the display each tracked window is on as its home, unless stranded windows wait for the screen to unlock. A window waiting for its Space to show keeps its home.
+
+     - Parameter holdIsBeginning: Whether a display is dropping out now. Each window's home is then the display whose layout last placed it, as `DisplayHomes.homeWhenHoldBegins` explains, and the displays counted as attached are the ones the hold waits for, rather than whichever displays macOS lists at this moment.
+     */
+    private func rememberDisplayHomes(holdIsBeginning: Bool = false) {
         var homes: [Window.WindowID: String] = [:]
         for window in windows.windows {
-            if let screenID = window.screen()?.screenID() {
-                homes[window.id()] = screenID
+            let home: String?
+            if holdIsBeginning {
+                home = DisplayHomes<Window.WindowID>.homeWhenHoldBegins(
+                    layoutScreenID: windows.screenID(for: window),
+                    isFloating: windows.isWindowFloating(window),
+                    currentScreenID: { window.screen()?.screenID() }
+                )
+            } else {
+                home = window.screen()?.screenID()
+            }
+            if let home {
+                homes[window.id()] = home
             }
         }
-        if !displayHomes.remember(homes, attached: attachedScreenIDs(), at: Date()) {
+        let attached = holdIsBeginning ? displaySettling.hold?.expectedScreenIDs ?? attachedScreenIDs() : attachedScreenIDs()
+        if !displayHomes.remember(homes, attached: attached, at: Date()) {
             log.debug("Keeping the homes: \(displayHomes.waitingForUnlock.count) stranded windows wait for the screen to unlock")
             recordWakeHoldTestHomesKept()
         } else if !displayHomes.waitingForSpace.isEmpty {
@@ -699,6 +714,19 @@ extension WindowManager {
             placesNow: { self.wakeHoldTestPlaces() },
             displayFrames: wakeHoldTestDisplayFrames()
         )
+        if let taken = displayHomes.taken, taken >= hold.began {
+            var differing: [(place: WakeHoldTest.Place, placedOn: String, seemsOn: String?)] = []
+            for window in windows.windows {
+                guard let home = displayHomes.homes[window.id()] else {
+                    continue
+                }
+                let seemsOn = window.screen()?.screenID()
+                if seemsOn != home {
+                    differing.append((wakeHoldTestPlace(for: window), home, seemsOn))
+                }
+            }
+            WakeHoldTest.shared.homesTakenFromLayouts(count: displayHomes.homes.count, differing: differing)
+        }
     }
 
     private func recordWakeHoldTestDisplayChange(attached: Set<String>, missing: Set<String>) {
