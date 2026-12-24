@@ -714,6 +714,19 @@ extension WindowManager {
             placesNow: { self.wakeHoldTestPlaces() },
             displayFrames: wakeHoldTestDisplayFrames()
         )
+        if let taken = displayHomes.taken, taken >= hold.began {
+            var differing: [(place: WakeHoldTest.Place, placedOn: String, seemsOn: String?)] = []
+            for window in windows.windows {
+                guard let home = displayHomes.homes[window.id()] else {
+                    continue
+                }
+                let seemsOn = window.screen()?.screenID()
+                if seemsOn != home {
+                    differing.append((wakeHoldTestPlace(for: window), home, seemsOn))
+                }
+            }
+            WakeHoldTest.shared.homesTakenFromLayouts(count: displayHomes.homes.count, differing: differing)
+        }
     }
 
     private func recordWakeHoldTestDisplayChange(attached: Set<String>, missing: Set<String>) {

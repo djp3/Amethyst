@@ -186,6 +186,21 @@ final class WakeHoldTest {
             + describe(displayFrames))
     }
 
+    /// Records the homes being taken from the layouts as a hold begins, with each window whose layout placed it on another display than the one it seems to lie on, where the homes taken would have gone wrong had they followed the windows.
+    func homesTakenFromLayouts(count: Int, differing: [(place: Place, placedOn: String, seemsOn: String?)], at now: Date = Date()) {
+        rememberDisplayNames()
+        guard !differing.isEmpty else {
+            write(["\(timestamp(now)) Homes taken from the layouts for \(count) \(count == 1 ? "window" : "windows"); each lies on the display its layout placed it on."])
+            return
+        }
+        var lines = ["\(timestamp(now)) Homes taken from the layouts for \(count) \(count == 1 ? "window" : "windows"); \(differing.count) \(differing.count == 1 ? "seems" : "seem") to lie on another display:"]
+        for entry in differing.sorted(by: { $0.place.windowID < $1.place.windowID }) {
+            let seems = entry.seemsOn.map { describeDisplay($0) } ?? "no display"
+            lines.append("    \(describeWindow(entry.place)): placed on \(describeDisplay(entry.placedOn)), seems to lie on \(seems).")
+        }
+        write(lines)
+    }
+
     func displaysChanged(attached: Set<String>, missing: Set<String>, at now: Date = Date()) {
         rememberDisplayNames()
         let missingText = missing.isEmpty ? "none missing" : "missing \(describeDisplays(missing))"

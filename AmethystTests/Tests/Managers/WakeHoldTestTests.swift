@@ -257,6 +257,31 @@ class WakeHoldTestTests: QuickSpec {
             }
         }
 
+        describe("recording homes taken from the layouts") {
+            it("lists each window whose layout placed it on another display than it seems to lie on") {
+                let recorder = WakeHoldTest(fileURL: fileURL, isRecording: { true })
+                recorder.homesTakenFromLayouts(
+                    count: 12,
+                    differing: [
+                        (place: place(913, on: "WIDE", space: 770), placedOn: "TALL", seemsOn: "WIDE"),
+                        (place: place(229, on: nil, space: nil), placedOn: "TALL", seemsOn: nil)
+                    ],
+                    at: at(0)
+                )
+
+                let text = contents()
+                expect(text).to(contain("Homes taken from the layouts for 12 windows; 2 seem to lie on another display:\n"))
+                expect(text).to(contain("    window 229 (Notes): placed on display TALL, seems to lie on no display.\n    window 913 (Notes): placed on display TALL, seems to lie on display WIDE.\n"))
+            }
+
+            it("says so when every window lies on the display its layout placed it on") {
+                let recorder = WakeHoldTest(fileURL: fileURL, isRecording: { true })
+                recorder.homesTakenFromLayouts(count: 1, differing: [], at: at(0))
+
+                expect(contents()).to(contain("Homes taken from the layouts for 1 window; each lies on the display its layout placed it on.\n"))
+            }
+        }
+
         describe("recording put-backs") {
             it("records a window put back and one left where it was") {
                 let recorder = WakeHoldTest(fileURL: fileURL, isRecording: { true })
