@@ -181,5 +181,27 @@ class DisplayHomesTests: QuickSpec {
                 expect(homes.homes).to(equal([1: wide, 2: tall, 3: builtIn]))
             }
         }
+
+        describe("taking a home when a hold begins") {
+            it("takes the display whose layout placed a tiled window, without asking where the window seems to lie") {
+                var asked = false
+                let home = DisplayHomes<Int>.homeWhenHoldBegins(layoutScreenID: tall, isFloating: false) {
+                    asked = true
+                    return wide
+                }
+
+                expect(home).to(equal(tall))
+                expect(asked).to(beFalse())
+            }
+
+            it("takes the display a floating window lies on, whatever layout placed it before it floated") {
+                expect(DisplayHomes<Int>.homeWhenHoldBegins(layoutScreenID: tall, isFloating: true) { wide }).to(equal(wide))
+            }
+
+            it("takes the display a window lies on when no layout has placed it") {
+                expect(DisplayHomes<Int>.homeWhenHoldBegins(layoutScreenID: nil, isFloating: false) { builtIn }).to(equal(builtIn))
+                expect(DisplayHomes<Int>.homeWhenHoldBegins(layoutScreenID: nil, isFloating: false) { nil }).to(beNil())
+            }
+        }
     }
 }
